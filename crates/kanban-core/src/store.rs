@@ -6,8 +6,12 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
 
+use std::collections::HashMap;
+
 use crate::dump::Snapshot;
 use crate::model::{AcceptanceItem, AcceptanceState, Board, Task};
+use crate::mutation::{Change, Field, Mutation, Op};
+use crate::validate::validate;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -161,119 +165,122 @@ impl Store {
     }
 
     pub fn load(&self, board_id: &str) -> Result<Snapshot> {
-        let row: Option<(String, String)> = self
-            .conn
-            .query_row(
-                "SELECT meta, domains FROM boards WHERE id = ?1",
-                [board_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (meta, domains) = row.ok_or_else(|| StoreError::NoBoard(board_id.to_owned()))?;
-        let meta: Map<String, Value> = parse_json("boards.meta", &meta)?;
-        let domains: Vec<Map<String, Value>> = parse_json("boards.domains", &domains)?;
-        let mut tasks = self.load_tasks(board_id)?;
-        self.attach_blockers(board_id, &mut tasks)?;
-        self.attach_acceptance(board_id, &mut tasks)?;
-        let epics = match meta.get("epics") {
-            Some(Value::Object(m)) => m
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
-                .collect(),
-            _ => Default::default(),
-        };
-        Ok(Snapshot {
-            meta,
-            domains,
-            board: Board { tasks, epics },
-        })
+        load_snapshot(&self.conn, board_id)
     }
+}
 
-    fn load_tasks(&self, board_id: &str) -> Result<Vec<Task>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, domain, title, status, branch, note, fields, has_acceptance
+fn load_snapshot(conn: &Connection, board_id: &str) -> Result<Snapshot> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT meta, domains FROM boards WHERE id = ?1",
+            [board_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (meta, domains) = row.ok_or_else(|| StoreError::NoBoard(board_id.to_owned()))?;
+    let meta: Map<String, Value> = parse_json("boards.meta", &meta)?;
+    let domains: Vec<Map<String, Value>> = parse_json("boards.domains", &domains)?;
+    let mut tasks = load_tasks(conn, board_id)?;
+    attach_blockers(conn, board_id, &mut tasks)?;
+    attach_acceptance(conn, board_id, &mut tasks)?;
+    let epics = match meta.get("epics") {
+        Some(Value::Object(m)) => m
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+            .collect(),
+        _ => Default::default(),
+    };
+    Ok(Snapshot {
+        meta,
+        domains,
+        board: Board { tasks, epics },
+    })
+}
+
+fn load_tasks(conn: &Connection, board_id: &str) -> Result<Vec<Task>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, domain, title, status, branch, note, fields, has_acceptance
              FROM tasks WHERE board_id = ?1 ORDER BY position",
-        )?;
-        let rows = stmt.query_map([board_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, bool>(7)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (id, domain, title, status, branch, note, fields, has_acceptance) = row?;
-            Ok(Task {
-                id,
-                domain,
-                title,
-                status: serde_json::from_value(Value::String(status)).map_err(|source| {
-                    StoreError::Json {
-                        column: "tasks.status",
-                        source,
-                    }
-                })?,
-                blocked_by: Vec::new(),
-                branch,
-                note,
-                acceptance: has_acceptance.then(Vec::new),
-                fields: parse_json("tasks.fields", &fields)?,
-            })
+    )?;
+    let rows = stmt.query_map([board_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, bool>(7)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, domain, title, status, branch, note, fields, has_acceptance) = row?;
+        Ok(Task {
+            id,
+            domain,
+            title,
+            status: serde_json::from_value(Value::String(status)).map_err(|source| {
+                StoreError::Json {
+                    column: "tasks.status",
+                    source,
+                }
+            })?,
+            blocked_by: Vec::new(),
+            branch,
+            note,
+            acceptance: has_acceptance.then(Vec::new),
+            fields: parse_json("tasks.fields", &fields)?,
         })
-        .collect()
-    }
+    })
+    .collect()
+}
 
-    fn attach_blockers(&self, board_id: &str, tasks: &mut [Task]) -> Result<()> {
-        let mut stmt = self.conn.prepare(
-            "SELECT task_id, label FROM blockers WHERE board_id = ?1 ORDER BY task_id, position",
-        )?;
-        let rows = stmt.query_map([board_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-        let index = index_by_id(tasks);
-        for row in rows {
-            let (task_id, label) = row?;
-            if let Some(&i) = index.get(task_id.as_str()) {
-                tasks[i].blocked_by.push(label);
-            }
+fn attach_blockers(conn: &Connection, board_id: &str, tasks: &mut [Task]) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, label FROM blockers WHERE board_id = ?1 ORDER BY task_id, position",
+    )?;
+    let rows = stmt.query_map([board_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let index = index_by_id(tasks);
+    for row in rows {
+        let (task_id, label) = row?;
+        if let Some(&i) = index.get(task_id.as_str()) {
+            tasks[i].blocked_by.push(label);
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    fn attach_acceptance(&self, board_id: &str, tasks: &mut [Task]) -> Result<()> {
-        let mut stmt = self.conn.prepare(
+fn attach_acceptance(conn: &Connection, board_id: &str, tasks: &mut [Task]) -> Result<()> {
+    let mut stmt = conn.prepare(
             "SELECT task_id, text, check_ref, state FROM acceptance WHERE board_id = ?1 ORDER BY task_id, idx",
         )?;
-        let rows = stmt.query_map([board_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?;
-        let index = index_by_id(tasks);
-        for row in rows {
-            let (task_id, text, check, state) = row?;
-            let state = if state == "met" {
-                AcceptanceState::Met
-            } else {
-                AcceptanceState::Open
-            };
-            if let Some(&i) = index.get(task_id.as_str()) {
-                tasks[i]
-                    .acceptance
-                    .get_or_insert_with(Vec::new)
-                    .push(AcceptanceItem { text, check, state });
-            }
+    let rows = stmt.query_map([board_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let index = index_by_id(tasks);
+    for row in rows {
+        let (task_id, text, check, state) = row?;
+        let state = if state == "met" {
+            AcceptanceState::Met
+        } else {
+            AcceptanceState::Open
+        };
+        if let Some(&i) = index.get(task_id.as_str()) {
+            tasks[i]
+                .acceptance
+                .get_or_insert_with(Vec::new)
+                .push(AcceptanceItem { text, check, state });
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn index_by_id(tasks: &[Task]) -> std::collections::HashMap<String, usize> {
@@ -311,22 +318,34 @@ fn insert_task(tx: &Transaction<'_>, board_id: &str, position: usize, t: &Task) 
         )?;
     }
     for (idx, item) in t.acceptance.iter().flatten().enumerate() {
-        tx.execute(
-            "INSERT INTO acceptance (board_id, task_id, idx, text, check_ref, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                board_id,
-                t.id,
-                idx as i64 + 1,
-                item.text,
-                item.check,
-                match item.state {
-                    AcceptanceState::Open => "open",
-                    AcceptanceState::Met => "met",
-                }
-            ],
-        )?;
+        insert_acceptance(tx, board_id, &t.id, idx, item)?;
     }
+    Ok(())
+}
+
+fn insert_acceptance(
+    tx: &Transaction<'_>,
+    board_id: &str,
+    task_id: &str,
+    idx: usize,
+    item: &AcceptanceItem,
+) -> Result<()> {
+    let state = match item.state {
+        AcceptanceState::Open => "open",
+        AcceptanceState::Met => "met",
+    };
+    tx.execute(
+        "INSERT INTO acceptance (board_id, task_id, idx, text, check_ref, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            board_id,
+            task_id,
+            idx as i64 + 1,
+            item.text,
+            item.check,
+            state
+        ],
+    )?;
     Ok(())
 }
 
@@ -336,6 +355,273 @@ fn json<T: serde::Serialize + ?Sized>(value: &T) -> String {
 
 fn parse_json<T: serde::de::DeserializeOwned>(column: &'static str, text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(|source| StoreError::Json { column, source })
+}
+
+/// Строка журнала (D4).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EventRow {
+    pub seq: i64,
+    pub board_id: String,
+    pub task_id: Option<String>,
+    pub at: String,
+    pub actor: String,
+    pub op: String,
+    pub field: Option<String>,
+    pub old: Value,
+    pub new: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// Записано; `seq` — диапазон новых событий.
+    Applied { first_seq: i64, last_seq: i64 },
+    /// `version` карточки изменилась с момента снимка: снимок устарел, повторить (D26).
+    Conflict,
+    /// После записи доска нарушает инварианты: транзакция откатилась.
+    Invalid(Vec<String>),
+}
+
+impl Store {
+    /// `id → version` всех карточек доски.
+    pub fn versions(&self, board_id: &str) -> Result<HashMap<String, i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, version FROM tasks WHERE board_id = ?1")?;
+        let rows = stmt.query_map([board_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn last_seq(&self, board_id: &str) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE board_id = ?1",
+            [board_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn events_since(&self, board_id: &str, since: i64, limit: usize) -> Result<Vec<EventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, board_id, task_id, at, actor, op, field, old, new FROM events
+             WHERE board_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![board_id, since, limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (seq, board_id, task_id, at, actor, op, field, old, new) = row?;
+            let value = |text: Option<String>, column| match text {
+                Some(t) => parse_json(column, &t),
+                None => Ok(Value::Null),
+            };
+            Ok(EventRow {
+                seq,
+                board_id,
+                task_id,
+                at,
+                actor,
+                op,
+                field,
+                old: value(old, "events.old")?,
+                new: value(new, "events.new")?,
+            })
+        })
+        .collect()
+    }
+
+    /// Пишет мутацию, если `version` изменяемых карточек равны `expected` (D26).
+    ///
+    /// В той же транзакции доска перечитывается и проверяется `validate`: так
+    /// ловятся гонки по карточкам, которые переход только читал.
+    pub fn apply(
+        &mut self,
+        board_id: &str,
+        mutation: &Mutation,
+        actor: &str,
+        expected: &HashMap<String, i64>,
+    ) -> Result<ApplyOutcome> {
+        let tx = self.conn.transaction()?;
+        let mut touched: Vec<&str> = mutation
+            .changes
+            .iter()
+            .filter(|c| c.field != Field::Created)
+            .map(|c| c.task_id.as_str())
+            .collect();
+        touched.sort_unstable();
+        touched.dedup();
+        for id in &touched {
+            let current: Option<i64> = tx
+                .query_row(
+                    "SELECT version FROM tasks WHERE board_id = ?1 AND id = ?2",
+                    params![board_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if current != expected.get(*id).copied() {
+                return Ok(ApplyOutcome::Conflict);
+            }
+        }
+        let mut first_seq = None;
+        for change in &mutation.changes {
+            if !write_change(&tx, board_id, change)? {
+                return Ok(ApplyOutcome::Conflict);
+            }
+            let seq = insert_event(&tx, board_id, actor, mutation.op.as_str(), change)?;
+            first_seq.get_or_insert(seq);
+        }
+        for id in &touched {
+            tx.execute(
+                &format!(
+                    "UPDATE tasks SET version = version + 1, updated_at = {NOW}
+                     WHERE board_id = ?1 AND id = ?2"
+                ),
+                params![board_id, id],
+            )?;
+        }
+        if mutation.op == Op::Take {
+            for id in &touched {
+                tx.execute(
+                    &format!(
+                        "UPDATE tasks SET taken_by = ?3, taken_at = {NOW} WHERE board_id = ?1 AND id = ?2"
+                    ),
+                    params![board_id, id, actor],
+                )?;
+            }
+        }
+        let errors = validate(&load_snapshot(&tx, board_id)?.board);
+        if !errors.is_empty() {
+            return Ok(ApplyOutcome::Invalid(errors));
+        }
+        let last_seq = tx.last_insert_rowid();
+        tx.execute(
+            &format!("UPDATE boards SET updated_at = {NOW} WHERE id = ?1"),
+            [board_id],
+        )?;
+        tx.commit()?;
+        Ok(ApplyOutcome::Applied {
+            first_seq: first_seq.unwrap_or(last_seq),
+            last_seq,
+        })
+    }
+}
+
+/// Одно изменение. `false` — карточка, которую создаёт `add`, уже есть (гонка нумерации).
+fn write_change(tx: &Transaction<'_>, board_id: &str, change: &Change) -> Result<bool> {
+    let id = change.task_id.as_str();
+    let text = |column| -> Result<Option<String>> {
+        serde_json::from_value(change.new.clone())
+            .map_err(|source| StoreError::Json { column, source })
+    };
+    let set = |column: &str, value: &dyn rusqlite::ToSql| -> Result<()> {
+        tx.execute(
+            &format!("UPDATE tasks SET {column} = ?3 WHERE board_id = ?1 AND id = ?2"),
+            params![board_id, id, value],
+        )?;
+        Ok(())
+    };
+    match &change.field {
+        Field::Created => {
+            let task: Task =
+                serde_json::from_value(change.new.clone()).map_err(|source| StoreError::Json {
+                    column: "events.new",
+                    source,
+                })?;
+            let position: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE board_id = ?1",
+                [board_id],
+                |r| r.get(0),
+            )?;
+            match insert_task(tx, board_id, position as usize, &task) {
+                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+                    if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    return Ok(false);
+                }
+                other => other?,
+            }
+        }
+        Field::Status => set("status", &change.new.as_str().unwrap_or_default())?,
+        Field::Branch => set("branch", &text("tasks.branch")?)?,
+        Field::Note => set("note", &text("tasks.note")?.unwrap_or_default())?,
+        Field::Title => set("title", &text("tasks.title")?.unwrap_or_default())?,
+        Field::Custom(name) => {
+            let fields: String = tx.query_row(
+                "SELECT fields FROM tasks WHERE board_id = ?1 AND id = ?2",
+                params![board_id, id],
+                |r| r.get(0),
+            )?;
+            let mut fields: Map<String, Value> = parse_json("tasks.fields", &fields)?;
+            fields.insert(name.clone(), change.new.clone());
+            set("fields", &json(&fields))?;
+        }
+        Field::BlockedBy => {
+            let labels: Vec<String> =
+                serde_json::from_value(change.new.clone()).map_err(|source| StoreError::Json {
+                    column: "blockers",
+                    source,
+                })?;
+            tx.execute(
+                "DELETE FROM blockers WHERE board_id = ?1 AND task_id = ?2",
+                params![board_id, id],
+            )?;
+            for (position, label) in labels.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO blockers (board_id, task_id, position, label) VALUES (?1, ?2, ?3, ?4)",
+                    params![board_id, id, position as i64, label],
+                )?;
+            }
+        }
+        Field::Acceptance => {
+            let items: Option<Vec<AcceptanceItem>> = serde_json::from_value(change.new.clone())
+                .map_err(|source| StoreError::Json {
+                    column: "acceptance",
+                    source,
+                })?;
+            tx.execute(
+                "DELETE FROM acceptance WHERE board_id = ?1 AND task_id = ?2",
+                params![board_id, id],
+            )?;
+            set("has_acceptance", &items.is_some())?;
+            for (idx, item) in items.iter().flatten().enumerate() {
+                insert_acceptance(tx, board_id, id, idx, item)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn insert_event(
+    tx: &Transaction<'_>,
+    board_id: &str,
+    actor: &str,
+    op: &str,
+    change: &Change,
+) -> Result<i64> {
+    tx.execute(
+        &format!(
+            "INSERT INTO events (board_id, task_id, at, actor, op, field, old, new)
+             VALUES (?1, ?2, {NOW}, ?3, ?4, ?5, ?6, ?7)"
+        ),
+        params![
+            board_id,
+            change.task_id,
+            actor,
+            op,
+            change.field.name(),
+            json(&change.old),
+            json(&change.new)
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
 }
 
 #[cfg(test)]
@@ -400,5 +686,110 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, MIGRATIONS.len() as i64);
+    }
+
+    use crate::config::BoardRules;
+    use crate::transitions as tr;
+
+    fn store_with_doc() -> (Store, Snapshot) {
+        let snapshot = dump::parse(DOC).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        store.import("b", &snapshot, "test").unwrap();
+        (store, snapshot)
+    }
+
+    fn rules() -> BoardRules {
+        serde_norway::from_str("repos:\n  r: { path: /p, integration_branch: qa }\nfields:\n  layer: { default: \"\" }\n").unwrap()
+    }
+
+    type Step = Box<dyn Fn(&Board) -> Mutation>;
+
+    #[test]
+    fn apply_matches_in_memory_board() {
+        let (mut store, snapshot) = store_with_doc();
+        let mut expected = snapshot.board.clone();
+        let steps: Vec<Step> = vec![
+            Box::new(|b| tr::acceptance_met(b, "x-1", 2, "t.py::ok").unwrap()),
+            Box::new(|b| tr::ready(b, &rules(), "x-1", "feat/a").unwrap()),
+            Box::new(|b| tr::done(b, "x-1").unwrap()),
+            Box::new(|b| tr::acceptance_add(b, "x-3", &["c1".into()]).unwrap()),
+            Box::new(|b| {
+                tr::add(
+                    b,
+                    &rules(),
+                    tr::NewTask {
+                        domain: "x".into(),
+                        title: "new".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            }),
+            Box::new(|b| tr::unblock(b, "epic:a").unwrap()),
+            Box::new(|b| tr::take(b, "x-2").unwrap()),
+        ];
+        for step in steps {
+            let m = step(&expected);
+            let versions = store.versions("b").unwrap();
+            let outcome = store.apply("b", &m, "agent", &versions).unwrap();
+            assert!(
+                matches!(outcome, ApplyOutcome::Applied { .. }),
+                "{:?}: {outcome:?}",
+                m.op
+            );
+            expected.apply(&m).unwrap();
+            assert_eq!(store.load("b").unwrap().board, expected, "после {:?}", m.op);
+        }
+        assert_eq!(expected.get("x-4").unwrap().title, "new");
+    }
+
+    #[test]
+    fn stale_version_conflicts_and_writes_nothing() {
+        let (mut store, snapshot) = store_with_doc();
+        let stale = store.versions("b").unwrap();
+        let first = tr::acceptance_met(&snapshot.board, "x-1", 2, "a").unwrap();
+        store.apply("b", &first, "agent-1", &stale).unwrap();
+        let second = tr::acceptance_met(&snapshot.board, "x-1", 2, "b").unwrap();
+        let before = store.last_seq("b").unwrap();
+        assert_eq!(
+            store.apply("b", &second, "agent-2", &stale).unwrap(),
+            ApplyOutcome::Conflict
+        );
+        assert_eq!(store.last_seq("b").unwrap(), before);
+    }
+
+    #[test]
+    fn invariant_violation_rolls_back() {
+        let (mut store, snapshot) = store_with_doc();
+        // done x-1 без снятия блокера с x-2: «blocked_by содержит закрытую».
+        let mut m = tr::done(&snapshot.board, "x-1").unwrap();
+        m.changes.retain(|c| c.task_id == "x-1");
+        let versions = store.versions("b").unwrap();
+        let outcome = store.apply("b", &m, "agent", &versions).unwrap();
+        assert!(
+            matches!(&outcome, ApplyOutcome::Invalid(e) if e[0].contains("закрытую x-1")),
+            "{outcome:?}"
+        );
+        assert_eq!(store.load("b").unwrap().board, snapshot.board);
+    }
+
+    #[test]
+    fn events_record_actor_field_old_new() {
+        let (mut store, snapshot) = store_with_doc();
+        let m = tr::take(&snapshot.board, "x-3").unwrap();
+        let versions = store.versions("b").unwrap();
+        store.apply("b", &m, "sess-1@feat/a", &versions).unwrap();
+        let events = store.events_since("b", 1, 10).unwrap();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(
+            (e.op.as_str(), e.field.as_deref(), e.actor.as_str()),
+            ("take", Some("status"), "sess-1@feat/a")
+        );
+        assert_eq!(
+            (e.old.clone(), e.new.clone()),
+            (serde_json::json!("todo"), serde_json::json!("in_progress"))
+        );
+        assert_eq!(store.versions("b").unwrap()["x-3"], 1);
     }
 }

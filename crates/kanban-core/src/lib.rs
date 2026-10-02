@@ -1,3 +1,6 @@
+pub mod api;
+pub mod client;
+pub mod command;
 pub mod config;
 pub mod discover;
 pub mod dump;

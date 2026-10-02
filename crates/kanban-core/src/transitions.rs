@@ -294,7 +294,8 @@ pub fn acceptance_clear(board: &Board, id: &str) -> Result<Mutation> {
     ))
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct NewTask {
     pub domain: String,
     pub title: String,
@@ -372,7 +373,8 @@ fn check_choice(name: &str, value: &Value, choices: Option<&[String]>) -> Result
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Edit {
     pub title: Option<String>,
     pub note: Option<String>,
