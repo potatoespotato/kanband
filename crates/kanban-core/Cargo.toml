@@ -6,4 +6,8 @@ edition.workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde_norway = "0.9.42"
 thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

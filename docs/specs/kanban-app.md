@@ -227,10 +227,13 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
   `apply_*` в `kanban.py:181`:
 
   ```rust
-  pub fn apply_take(task: &Task, actor: &Actor) -> Result<Vec<Event>, KanbanError>
+  pub fn take(board: &Board, id: &str) -> Result<Mutation, KanbanError>
   ```
 
-  Демон применяет `Vec<Event>` в транзакции. Тесты переходов не требуют БД.
+  Переходу нужен снимок доски, а не одной карточки: `done`, `unblock`, `diverge`
+  и `add` читают другие карточки. `Mutation` = `op` + `summary` + `Vec<Change>`
+  (task, field, old, new). `actor` и время ставит демон при записи в `events`.
+  Тесты переходов не требуют БД (`crates/kanban-core/tests/transitions.rs`).
 - Общие типы — в `kanban-core`, как `taskd-core` в `~/code/taskd`.
 - TypeScript mod: по примерам plugin-authoring (`atom`/`read`/`update`, `$.ui.resolve(e)`).
 
