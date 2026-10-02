@@ -114,7 +114,21 @@ enum Cmd {
         json: bool,
     },
     /// Доски, найденные для cwd.
-    Boards,
+    Boards {
+        /// JSON: board_id, title, config, socket — для mod.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ручные поля записи domains[]: --set key_gap=… --set title=…
+    Domain {
+        #[command(subcommand)]
+        action: DomainAction,
+    },
+    /// Ключи meta: --set note=… --set 'sources=["a.md"]'
+    Meta {
+        #[command(subcommand)]
+        action: MetaAction,
+    },
     /// Журнал событий.
     Events {
         #[arg(long, default_value_t = 0)]
@@ -148,6 +162,35 @@ enum Cmd {
         #[command(subcommand)]
         action: DaemonAction,
     },
+}
+
+#[derive(Subcommand)]
+enum DomainAction {
+    Edit {
+        key: String,
+        /// key=value; value — JSON, если разбирается, иначе строка.
+        #[arg(long = "set", value_parser = parse_field, required = true)]
+        set: Vec<(String, String)>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MetaAction {
+    Edit {
+        #[arg(long = "set", value_parser = parse_field, required = true)]
+        set: Vec<(String, String)>,
+    },
+}
+
+/// `value` как JSON (`null`, число, массив), иначе как строка.
+fn json_map(pairs: Vec<(String, String)>) -> Map<String, Value> {
+    pairs
+        .into_iter()
+        .map(|(k, v)| {
+            let value = serde_json::from_str(&v).unwrap_or(Value::String(v));
+            (k, value)
+        })
+        .collect()
 }
 
 #[derive(Subcommand)]
@@ -330,7 +373,35 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             eprintln!("— {} задач", rows.len());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Boards => {
+        Cmd::Domain {
+            action: DomainAction::Edit { key, set },
+        } => ctx.mutate(Command::DomainEdit {
+            key,
+            set: json_map(set),
+        }),
+        Cmd::Meta {
+            action: MetaAction::Edit { set },
+        } => ctx.mutate(Command::MetaEdit { set: json_map(set) }),
+        Cmd::Boards { json: true } => {
+            let boards: Vec<Value> = env::boards(&ctx.cwd)?
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "board_id": f.config.board_id,
+                        "title": f.config.title,
+                        "folder": f.config.folder,
+                        "config": f.source,
+                        "socket": ctx.client.socket(),
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string(&boards).expect("JSON serializes")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Boards { json: false } => {
             for found in env::boards(&ctx.cwd)? {
                 let c = &found.config;
                 println!(

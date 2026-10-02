@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use serde_json::{Map, Value};
+
 use crate::fields::{Edit, NewTask};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +54,15 @@ pub enum Command {
     Edit {
         id: String,
         edit: Edit,
+    },
+    /// Ручные поля записи `domains[]`: title, key_gap, hub и прочие, кроме вычисляемых.
+    DomainEdit {
+        key: String,
+        set: Map<String, Value>,
+    },
+    /// Ключи `meta`, кроме `epics`.
+    MetaEdit {
+        set: Map<String, Value>,
     },
 }
 

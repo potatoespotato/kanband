@@ -19,6 +19,8 @@ pub enum Op {
     AcceptanceClear,
     Add,
     Edit,
+    DomainEdit,
+    MetaEdit,
 }
 
 impl Op {
@@ -37,6 +39,8 @@ impl Op {
             Self::AcceptanceClear => "acceptance-clear",
             Self::Add => "add",
             Self::Edit => "edit",
+            Self::DomainEdit => "domain-edit",
+            Self::MetaEdit => "meta-edit",
         }
     }
 }
@@ -55,6 +59,10 @@ pub enum Field {
     Acceptance,
     /// Ключ из `fields` доски.
     Custom(String),
+    /// Ручное поле записи `domains[]`: `domains.<key>.<name>`.
+    Domain(String),
+    /// Ключ `meta`: `meta.<name>`.
+    Meta(String),
 }
 
 impl Field {
@@ -67,7 +75,7 @@ impl Field {
             Self::Title => "title",
             Self::BlockedBy => "blocked_by",
             Self::Acceptance => "acceptance",
-            Self::Custom(name) => name,
+            Self::Custom(name) | Self::Domain(name) | Self::Meta(name) => name,
         }
     }
 }

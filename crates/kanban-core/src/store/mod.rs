@@ -357,7 +357,11 @@ impl Store {
     }
 }
 
-fn default_domain(key: &str, rules: &DomainRules, folder: Option<&Path>) -> Map<String, Value> {
+pub(crate) fn default_domain(
+    key: &str,
+    rules: &DomainRules,
+    folder: Option<&Path>,
+) -> Map<String, Value> {
     let hub = rules
         .hub_pattern
         .as_ref()

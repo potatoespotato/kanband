@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{
     Filter, NOW, Result, Store, StoreError, insert_acceptance, insert_blocker, insert_event,
@@ -122,7 +122,8 @@ impl Store {
         }
         let mut seqs = Vec::new();
         for c in &ctx.changes {
-            let task_id = Some(c.task_id.as_str());
+            // Правки domains и meta не относятся к карточке: task_id в журнале — NULL.
+            let task_id = (!c.task_id.is_empty()).then_some(c.task_id.as_str());
             seqs.push(insert_event(
                 &tx,
                 board_id,
@@ -388,6 +389,10 @@ fn run(ctx: &mut Ctx<'_>, command: &Command) -> Result<(Op, String)> {
         }
         Command::Add { task } => add(ctx, rules, task).map(|s| (Op::Add, s)),
         Command::Edit { id, edit } => edit_task(ctx, rules, id, edit).map(|s| (Op::Edit, s)),
+        Command::DomainEdit { key, set } => {
+            domain_edit(ctx, rules, key, set).map(|s| (Op::DomainEdit, s))
+        }
+        Command::MetaEdit { set } => meta_edit(ctx, set).map(|s| (Op::MetaEdit, s)),
     }
 }
 
@@ -706,4 +711,102 @@ fn edit_task(ctx: &mut Ctx<'_>, rules: &BoardRules, id: &str, edit: &Edit) -> Re
     let shown = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
     let more = if names.len() > 3 { " …" } else { "" };
     Ok(format!("edit {id} ({shown}{more})"))
+}
+
+/// Ключи domains[], которые считает хранилище или задаёт сам ключ.
+const DOMAIN_LOCKED: [&str; 3] = ["key", "counts", "gaps"];
+
+/// Ручные поля записи домена. Записи ещё нет (домен появился с карточкой) — создаётся по умолчанию.
+fn domain_edit(
+    ctx: &mut Ctx<'_>,
+    rules: &BoardRules,
+    key: &str,
+    set: &Map<String, Value>,
+) -> Result<String> {
+    if set.is_empty() {
+        return reject(format!(
+            "domain {key}: нечего править — не передано ни одного поля"
+        ));
+    }
+    if let Some(locked) = set.keys().find(|k| DOMAIN_LOCKED.contains(&k.as_str())) {
+        return reject(format!(
+            "domain {key}: поле {locked} не правится — его считает доска"
+        ));
+    }
+    let row: Option<String> = ctx
+        .tx
+        .query_row(
+            "SELECT manual FROM domains WHERE board_id = ?1 AND key = ?2",
+            params![ctx.board, key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut manual: Map<String, Value> = match row {
+        Some(text) => super::parse_json("domains.manual", &text)?,
+        None => {
+            let used: Option<i64> = ctx
+                .tx
+                .query_row(
+                    "SELECT 1 FROM tasks WHERE board_id = ?1 AND domain = ?2 LIMIT 1",
+                    params![ctx.board, key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if used.is_none() {
+                return reject(format!(
+                    "домена '{key}' нет: ни записи в domains, ни карточек"
+                ));
+            }
+            super::default_domain(key, &rules.dump.domains, None)
+        }
+    };
+    for (name, new) in set {
+        let old = manual
+            .insert(name.clone(), new.clone())
+            .unwrap_or(Value::Null);
+        ctx.record(
+            "",
+            Field::Domain(format!("domains.{key}.{name}")),
+            old,
+            new.clone(),
+        );
+    }
+    ctx.tx.execute(
+        "INSERT INTO domains (board_id, key, position, manual)
+         VALUES (?1, ?2, (SELECT coalesce(max(position), -1) + 1 FROM domains WHERE board_id = ?1), ?3)
+         ON CONFLICT (board_id, key) DO UPDATE SET manual = excluded.manual",
+        params![ctx.board, key, json(&manual)],
+    )?;
+    let mut names: Vec<&str> = set.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    Ok(format!("domain {key} ({})", names.join(", ")))
+}
+
+/// Ключи `meta`. `epics` — отдельная таблица, правится не здесь.
+fn meta_edit(ctx: &mut Ctx<'_>, set: &Map<String, Value>) -> Result<String> {
+    if set.is_empty() {
+        return reject("meta: нечего править — не передано ни одного поля");
+    }
+    if set.contains_key("epics") {
+        return reject("meta: epics не правится через meta edit");
+    }
+    let text: String =
+        ctx.tx
+            .query_row("SELECT meta FROM boards WHERE id = ?1", [ctx.board], |r| {
+                r.get(0)
+            })?;
+    let mut meta: Map<String, Value> = super::parse_json("boards.meta", &text)?;
+    for (name, new) in set {
+        let old = meta
+            .insert(name.clone(), new.clone())
+            .unwrap_or(Value::Null);
+        ctx.record("", Field::Meta(format!("meta.{name}")), old, new.clone());
+    }
+    ctx.tx.execute(
+        "UPDATE boards SET meta = ?2 WHERE id = ?1",
+        params![ctx.board, json(&meta)],
+    )?;
+    let mut names: Vec<&str> = set.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    Ok(format!("meta ({})", names.join(", ")))
 }

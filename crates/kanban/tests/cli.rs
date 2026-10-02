@@ -180,10 +180,40 @@ fn agent_flow_from_init_to_export() {
     );
     assert!(w.kanban(&proj, &["validate"]).status.success());
 
+    assert_eq!(
+        w.ok(
+            &proj,
+            &[
+                "domain",
+                "edit",
+                "c",
+                "--set",
+                "key_gap=остаток",
+                "--set",
+                "hub=null"
+            ]
+        )
+        .trim(),
+        "domain c (hub, key_gap)"
+    );
+    let boards: serde_json::Value =
+        serde_json::from_str(&w.ok(&wt, &["boards", "--json"])).unwrap();
+    assert_eq!(
+        boards[0]["socket"].as_str(),
+        w.socket.to_str(),
+        "mod узнаёт сокет из CLI"
+    );
     let path = w.ok(&proj, &["export", "--commit"]);
     let dumped: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path.trim()).unwrap()).unwrap();
     assert_eq!(dumped["tasks"][0]["status"], "done");
+    assert_eq!(
+        (
+            dumped["domains"][0]["key_gap"].as_str(),
+            dumped["domains"][0]["hub"].is_null()
+        ),
+        (Some("остаток"), true)
+    );
     let second = w.kanban(&proj, &["export", "--commit"]);
     assert!(String::from_utf8_lossy(&second.stderr).contains("коммит пропущен"));
     let log = Command::new("git")

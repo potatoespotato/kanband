@@ -442,3 +442,65 @@ fn edit_respects_schema() {
     b.ok(edit(fields("severity", json!(""))));
     assert_eq!(b.get("a-1").fields["severity"], Value::Null);
 }
+
+#[test]
+fn domain_and_meta_edit_keep_computed_parts_locked() {
+    let mut b = B::new(vec![task("a-1", Status::Todo)]);
+    let set = |pairs: &[(&str, Value)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    };
+    let domain = |pairs: &[(&str, Value)]| Command::DomainEdit {
+        key: "a".into(),
+        set: set(pairs),
+    };
+    assert!(
+        b.rejected(domain(&[("gaps", json!(1))]))
+            .contains("считает доска")
+    );
+    assert!(
+        b.rejected(Command::DomainEdit {
+            key: "zz".into(),
+            set: set(&[("title", json!("Z"))])
+        })
+        .contains("домена 'zz' нет")
+    );
+    assert_eq!(
+        b.ok(domain(&[
+            ("key_gap", json!("остаток")),
+            ("title", json!("A"))
+        ])),
+        "domain a (key_gap, title)"
+    );
+    let d = b.store.domains("b", &rules().dump.domains, None).unwrap();
+    assert_eq!(
+        (
+            d[0]["title"].clone(),
+            d[0]["key_gap"].clone(),
+            d[0]["gaps"].clone()
+        ),
+        (json!("A"), json!("остаток"), json!(1))
+    );
+
+    assert!(
+        b.rejected(Command::MetaEdit {
+            set: set(&[("epics", json!({}))])
+        })
+        .contains("epics")
+    );
+    b.ok(Command::MetaEdit {
+        set: set(&[("sources", json!(["a.md", "b.md"]))]),
+    });
+    assert_eq!(
+        b.store.meta("b").unwrap()["sources"],
+        json!(["a.md", "b.md"])
+    );
+    let events = b.store.events_since("b", 0, 100).unwrap();
+    let e = events.last().unwrap();
+    assert_eq!(
+        (e.task_id.clone(), e.field.as_deref()),
+        (None, Some("meta.sources"))
+    );
+}
