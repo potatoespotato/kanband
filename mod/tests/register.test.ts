@@ -94,6 +94,11 @@ test('no board for cwd: /kanban explains', async ($, on) => {
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('process.run', () => ran('[]'))
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
-  const answer = await $.command.run({ command: 'kanban' })
+  const answer = await $.command.run({
+    command: 'kanban',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 160 },
+  })
   expect(answer.text).toContain('доска не найдена')
 })
