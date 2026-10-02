@@ -83,18 +83,26 @@ fn store_error(e: StoreError) -> ApiError {
     }
 }
 
-/// Работа с хранилищем вне async-потока: rusqlite блокирующий.
-async fn with_store<T: Send + 'static>(
+/// Запись вне async-потока: rusqlite блокирующий; писатель один.
+async fn with_writer<T: Send + 'static>(
     storage: &Arc<Storage>,
     f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let storage = storage.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut store = storage.store.lock().expect("store lock");
-        f(&mut store).map_err(store_error)
-    })
-    .await
-    .map_err(|e| error(ErrorKind::Internal, e.to_string()))?
+    tokio::task::spawn_blocking(move || storage.write(f).map_err(store_error))
+        .await
+        .map_err(|e| error(ErrorKind::Internal, e.to_string()))?
+}
+
+/// Чтение отдельным соединением: не ждёт писателя; запросы внутри `f` — один снимок.
+async fn with_reader<T: Send + 'static>(
+    storage: &Arc<Storage>,
+    f: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let storage = storage.clone();
+    tokio::task::spawn_blocking(move || storage.read(f).map_err(store_error))
+        .await
+        .map_err(|e| error(ErrorKind::Internal, e.to_string()))?
 }
 
 fn notify(storage: &Storage, seq: i64) {
@@ -127,7 +135,7 @@ async fn mutate(
             None
         } else {
             let (c, r) = (config.clone(), req.clone());
-            let prepared = with_store(&storage, move |s| {
+            let prepared = with_writer(&storage, move |s| {
                 s.prepare(&c.board_id, &r.command, &c.rules)
             })
             .await?;
@@ -137,7 +145,7 @@ async fn mutate(
             Some(prepared)
         };
         let (c, r) = (config.clone(), req.clone());
-        let committed = with_store(&storage, move |s| {
+        let committed = with_writer(&storage, move |s| {
             s.commit(
                 &c.board_id,
                 &r.command,
@@ -178,7 +186,7 @@ async fn task(State(app): State<Arc<AppState>>, Json(req): Json<TaskRequest>) ->
     let (config, storage) = opened(&app, &req.board)?;
     let board_id = config.board_id.clone();
     let id = req.id.clone();
-    let found = with_store(&storage, move |s| s.task(&board_id, &id)).await?;
+    let found = with_reader(&storage, move |s| s.task(&board_id, &id)).await?;
     let t = found.ok_or_else(|| {
         error(
             ErrorKind::NotFound,
@@ -200,7 +208,7 @@ async fn tasks(
         domain: req.domain,
         fields: req.fields,
     };
-    let found = with_store(&storage, move |s| s.tasks(&board_id, &filter)).await?;
+    let found = with_reader(&storage, move |s| s.tasks(&board_id, &filter)).await?;
     Ok(Json(found.iter().map(|t| task_value(&config, t)).collect()))
 }
 
@@ -210,7 +218,7 @@ async fn board(
 ) -> Reply<BoardDump> {
     let (config, storage) = opened(&app, &req.board)?;
     let c = config.clone();
-    let (text, seq) = with_store(&storage, move |s| {
+    let (text, seq) = with_reader(&storage, move |s| {
         Ok((
             s.export(&c.board_id, &c.rules.dump, Some(&c.folder))?,
             s.last_seq(&c.board_id)?,
@@ -230,7 +238,7 @@ async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>
         tokio::time::Instant::now() + Duration::from_millis(req.timeout_ms).min(MAX_WAIT);
     loop {
         let (board_id, since) = (config.board_id.clone(), req.since);
-        let page = with_store(&storage, move |s| {
+        let page = with_reader(&storage, move |s| {
             s.events_since(&board_id, since, EVENTS_PAGE)
         })
         .await?;
@@ -267,7 +275,7 @@ async fn import(
         snapshot.board.tasks.len()
     );
     let board_id = config.board_id.clone();
-    let seq = with_store(&storage, move |s| {
+    let seq = with_writer(&storage, move |s| {
         s.import(&board_id, &snapshot, &req.actor)
     })
     .await?;
@@ -285,7 +293,7 @@ async fn export(
 ) -> Reply<Exported> {
     let (config, storage) = opened(&app, &req.board)?;
     let c = config.clone();
-    let text = with_store(&storage, move |s| {
+    let text = with_reader(&storage, move |s| {
         s.export(&c.board_id, &c.rules.dump, Some(&c.folder))
     })
     .await?;
@@ -300,7 +308,7 @@ async fn validate_board(
 ) -> Reply<Validated> {
     let (config, storage) = opened(&app, &req.board)?;
     let board_id = config.board_id.clone();
-    let board = with_store(&storage, move |s| s.board(&board_id)).await?;
+    let board = with_reader(&storage, move |s| s.board(&board_id)).await?;
     let mut errors = validate(&board);
     if let Err(more) = validators::check_board(&config, &board).await {
         errors.extend(more);

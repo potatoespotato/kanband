@@ -79,6 +79,23 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
+    /// Соединение только для чтения. В WAL оно не ждёт писателя и не мешает ему.
+    /// Схему создаёт писатель: файл открывается после `open`.
+    pub fn open_reader(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "query_only", true)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { conn })
+    }
+
+    /// Несколько запросов в одном снимке: между ними чужой commit не виден.
+    pub fn read<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f(self)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
