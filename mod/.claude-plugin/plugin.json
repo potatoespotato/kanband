@@ -1,0 +1,20 @@
+{
+  "name": "kanban",
+  "version": "0.1.0",
+  "description": "Сайдбар доски kanban: задачи, фильтр по статусу, карточка с acceptance, запуск /task",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "kanban_bin": {
+      "type": "string",
+      "title": "Путь к kanban",
+      "description": "CLI kanban: находит доски для cwd и поднимает демон",
+      "default": "kanban"
+    },
+    "task_command": {
+      "type": "string",
+      "title": "Команда «Взять»",
+      "description": "Slash-команда без слэша, получает id карточки",
+      "default": "task"
+    }
+  }
+}
