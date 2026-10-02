@@ -1,0 +1,339 @@
+# Spec: kanban — доска задач для агентов, не привязанная к проекту
+
+Статус: принята 2026-10-02. Правки — по ходу работы.
+
+## Objective
+
+Агенты (4–6 одновременно) берут, ведут и сдают задачи на доске. Сейчас доска —
+`tasks.json` в git, а запись идёт под `flock` + коммит на каждую мутацию.
+Цель — отдельное приложение: SQLite как источник правды, демон как единственный
+писатель, CLI и Claude Code mod как клиенты. Git остаётся только для дампа.
+
+## Принятые решения
+
+| # | Решение | Где принято |
+|---|---|---|
+| D1 | БД — источник правды. Задачи, acceptance, статусы, блокировки — локально. | чат, вариант A |
+| D2 | Дамп БД → репозиторий: текстовый JSON, задачи по `id`. Последний шаг `/merge-train` (D28), один коммит на прогон. Только в одну сторону. | чат |
+| D3 | `import` — только восстановление и перенос, не рабочий поток. | чат |
+| D4 | Таблица событий: кто, когда, задача, поле, old, new. | чат |
+| D5 | Задача = общее ядро + `fields` (JSON) по схеме доски. | чат |
+| D6 | Логика проекта (`_require_qa`, `_hubs`, `domains.counts`, проверка refs) — в конфиг доски, не в ядро. | чат |
+| D7 | Делаем приложение целиком. Промежуточного слоя поверх JSON нет. | чат |
+| D8 | Mod: доска по cwd, все задачи + фильтр по статусу, выбор → карточка, кнопка «Взять» → `/task <id>` (D28). | чат |
+| D9 | Стек — Rust (OQ1). | чат |
+| D10 | `actor` = `CLAUDE_CODE_SESSION_ID` + текущая git-ветка (OQ2). | чат |
+| D11 | Конфиг: файл `.kanban` в папке проекта; нет файла → `~/.config/kanban/config.yaml`. В конфиге: список папок, ссылка на хранилище (своё для каждой папки), доп. настройки. | чат |
+| D12 | `kanban-tui` переделывается в read-only TUI-клиент приложения. | чат |
+| D13 | Импорт истории (OQ4) — решаем в процессе. | чат |
+| D14 | `.kanban` лежит в корне проекта, рядом с `.env` (OQ3a). | чат |
+| D15 | В одном хранилище может быть несколько досок (OQ3b). | чат |
+| D16 | Общие доски живут в мета-репозитории. Обход дерева вниз на ограниченную глубину находит доски, клиенты переключаются между ними (OQ3c). | чат |
+| D17 | У доски уникальный id. Копия доски не читается как та же доска (OQ3c). | чат |
+| D18 | Стек TUI (OQ9) — отложен. | чат |
+| D19 | `actor` без `CLAUDE_CODE_SESSION_ID` — git author (OQ2). | чат |
+| D20 | Обход вниз: 2 уровня по умолчанию (настраивается), пропуск `.git`, `node_modules`, `target`, `.claude/worktrees` (OQ3e). | чат |
+| D21 | У доски ровно одна БД. `.kanban` хранит `board_id` и `folder`. Если `folder` не совпадает с реальным путём `.kanban`, это копия: клиент её игнорирует (OQ3f). | чат |
+| D22 | Из git worktree `.kanban` ищется в main-checkout: `git rev-parse --git-common-dir` → его родитель (OQ3d). | чат |
+| D23 | Валидаторы доски (проверка refs) вызывает демон при commit мутации (OQ5). | чат |
+| D24 | `domains` и `counts` не хранятся: считаются запросом по требованию (OQ6). | чат |
+| D25 | Демон стартует автоматически при первом вызове CLI, как `taskd` (OQ8). | чат |
+| D26 | Валидация мутации: отдельный валидатор на каждую мутацию, параллельно, на снимке задачи. Ответ клиенту — только после проверки и записи. Писатель применяет мутацию, если `version` задачи не изменилась; иначе проверка повторяется. | чат |
+| D28 | `/rtask` и `/rmerge-train` удаляются. Остаются `/task` и `/merge-train`, переписанные под новый kanban. Кнопка «Взять» в mod всегда вызывает `/task <id>` (OQ11). | ревью |
+| D29 | Skills `/task` и `/merge-train` лежат в репо `~/code/kanban` (`skills/`). В `~/.claude/skills/` — симлинки на них. Поведение под проект описывается в карточке или в `.kanban` (OQ11). | ревью |
+| D30 | Вьюер — GUI на GPUI (Zed Industries), не TUI. Заменяет `kanban-tui` (OQ12). | ревью |
+| D27 | Глобальная валидация всей доски — только шагом merge-train. Ошибки получает агент merge-train: исправляет на месте или заводит карточку (OQ10). | чат |
+
+## Tech Stack
+
+- Rust, edition 2024, cargo 1.96 — как `~/code/taskd` (axum, release-профиль `opt-level = "z"`, `lto`).
+- SQLite ≥ 3.45 через `rusqlite`, режим WAL, одно пишущее соединение в демоне.
+- Демон: HTTP на Unix socket (`$XDG_RUNTIME_DIR/kanban/kanban.sock`).
+- Mod: TypeScript, Claude Code plugin API (сборка 2.1.287), `$.http.fetch({ socketPath })`.
+- TUI: см. OQ9.
+
+## Конфигурация (D11)
+
+Поиск конфига для cwd:
+
+1. `.kanban` в cwd — правила поиска вверх по дереву см. OQ3a.
+2. Иначе `~/.config/kanban/config.yaml`.
+
+Черновик формата:
+
+```yaml
+# ~/.config/kanban/config.yaml
+storages:
+  repka: { path: ~/.local/share/kanban/repka.db }
+boards:
+  repka-back:
+    storage: repka
+    folders: [~/gitlab-biocad/repka-back-fastapi]
+    export: ~/gitlab-biocad/repka-back-fastapi/docs/kanban/tasks.json
+  repka-meta:
+    storage: repka
+    folders: [~/gitlab-biocad/repka, ~/gitlab-biocad/repka-front, ~/gitlab-biocad/repka-back-fastapi]
+    export: ~/gitlab-biocad/repka/docs/kanban/tasks.json
+```
+
+Демон держит по одному соединению на каждое хранилище из конфигов.
+
+`.kanban` в корне проекта (D14, D21):
+
+```yaml
+# ~/gitlab-biocad/repka/.kanban
+board_id: 6f1c2e0a-…        # UUID, создаётся при `kanban init`
+folder: ~/gitlab-biocad/repka
+storage: ~/.local/share/kanban/repka.db
+```
+
+Копия `.kanban` в другой папке: `realpath(folder) != realpath(dirname(.kanban))` → игнор.
+
+## Архитектура
+
+```
+agent ── kanban CLI ──┐
+mod (сайдбар) ────────┼── HTTP / Unix socket ──> kanband ──> SQLite (WAL)
+kanban-tui ───────────┘                            │
+                                                   ├─ events (seq) ──> GET /events?since=N (long-poll)
+                                                   └─ export ──> <repo>/docs/kanban/tasks.json
+```
+
+- Только `kanband` пишет в БД. Мутация = одна транзакция: проверка
+  предусловий → изменение → валидация → запись в `events` → commit.
+- `events.seq` — монотонный курсор. Клиент держит `since` и получает
+  события после него. Это и есть push для mod и TUI.
+- ⚠️ `$.http.fetch` отдаёт ответ после чтения всего тела. Поэтому для mod —
+  long-poll, а не SSE (проверено в `claude-code.d.ts`, `http.fetch`).
+
+## Модель данных (черновик)
+
+```sql
+CREATE TABLE boards (
+  id TEXT PRIMARY KEY,            -- 'repka-back', 'repka-meta'
+  title TEXT NOT NULL,
+  config JSON NOT NULL            -- схема fields, statuses, validators, repos, правила /task (D29)
+);
+CREATE TABLE tasks (
+  board_id TEXT NOT NULL REFERENCES boards(id),
+  id TEXT NOT NULL,               -- '<domain>-<n>'
+  domain TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,           -- todo | in_progress | to_merge | done | divergence
+  branch TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  fields JSON NOT NULL DEFAULT '{}',   -- layer, kind, severity, refs, repo, priority…
+  taken_by TEXT, taken_at TEXT,
+  version INTEGER NOT NULL DEFAULT 0,  -- optimistic check, D26
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (board_id, id)
+);
+CREATE TABLE blockers (board_id, task_id, label, PRIMARY KEY (board_id, task_id, label));
+CREATE TABLE acceptance (board_id, task_id, idx INTEGER, text, check_ref, state, PRIMARY KEY (board_id, task_id, idx));
+CREATE TABLE events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  board_id TEXT NOT NULL, task_id TEXT,
+  at TEXT NOT NULL, actor TEXT NOT NULL,
+  op TEXT NOT NULL,               -- take | ready | acceptance-met | edit …
+  field TEXT, old JSON, new JSON
+);
+CREATE INDEX events_board_seq ON events(board_id, seq);
+CREATE INDEX tasks_board_status ON tasks(board_id, status);
+CREATE INDEX blockers_label ON blockers(board_id, label);   -- unblock / done ищут зависимых по label
+```
+
+`blocked_by` и `acceptance` вынесены в таблицы: `done` снимает блокер у всех
+зависимых, а `acceptance-met` меняет один пункт. В JSON-колонке это был бы
+read-modify-write.
+
+## Commands
+
+CLI повторяет команды текущих `kanban.py`. 16 команд, набор одинаков на обеих досках; `sync` убран (D24), остаётся 15:
+
+```
+kanban take <id> | ready <id> | unready <id> | reset <id> | done <id>
+kanban diverge <id> --note … | block <id> --by <label> | unblock <label>
+kanban acceptance-add <id> --text … | acceptance-met <id> --index N --check … | acceptance-clear <id>
+kanban add --domain D [--field k=v …] --title T | edit <id> [...]
+kanban show <id> [--json] | list [--status S] [--domain D] [--field k=v]
+kanban export [--commit]       # новое: дамп в репозиторий доски
+kanban import <tasks.json>     # новое: восстановление
+kanban events [--since N] [--task id]   # новое: журнал
+kanban validate                # новое: глобальная проверка доски (D27)
+```
+
+Доска выбирается флагом `--board` или по cwd (OQ3). Источник:
+`repka-back-fastapi/scripts/kanban.py:547-594`, `repka/scripts/kanban.py:587-635`.
+
+## Инварианты (переносятся в ядро)
+
+Источник: `repka-back-fastapi/scripts/docs_status.py:306-331`.
+
+- id уникален в доске.
+- `blocked_by` ссылается на существующий id или на `epic:*` из конфига доски.
+- `to_merge` → `branch` не пустой, все пункты acceptance в `met`, список не пуст.
+- `todo` → нет пунктов acceptance в `met` (`reset` их снимает).
+- Переходы статусов — как в `apply_*` (`kanban.py:191-331`).
+
+В конфиг доски (D6), не в ядро:
+
+- проверка `fastapi_ref` / `django_ref` по файлам (`docs_status.py:219`);
+- guard ветки `qa` (`kanban.py:102`) — в новом мире не нужен, git не участвует;
+- `domains.counts` и `_hubs` — вычисляются при `export`.
+
+## Testing
+
+- Ядро (переходы, инварианты) — unit-тесты на чистых функциях, как сейчас `apply_*`.
+- Контрактный тест миграции: `import` текущего `tasks.json` → `export` →
+  результат равен исходнику (кроме `meta.generated`). Обе доски.
+- Конкурентность: 6 параллельных клиентов, 600 мутаций — нет потерь, `seq` без дыр.
+- Mod: `claude plugin test`, `claude plugin validate`, `tsc -p`.
+
+## Project Structure
+
+Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
+
+```
+~/code/kanban/
+  Cargo.toml                   # workspace
+  docs/specs/kanban-app.md     # эта спека
+  crates/kanban-core/          # модель, переходы, инварианты, конфиг (D11), SQL-миграции
+  crates/kanband/              # демон: HTTP на Unix socket, long-poll /events
+  crates/kanban/               # CLI
+  crates/kanban-gui/           # вьюер на GPUI (D30)
+  skills/task/, skills/merge-train/   # D29, симлинки в ~/.claude/skills/
+  mod/                         # Claude Code plugin: .claude-plugin/, hooks/, types/
+```
+
+## Миграция потребителей
+
+| Потребитель | Что меняется |
+|---|---|
+| `repka-back-fastapi/scripts/kanban.py` | удаляется или становится обёрткой `kanban --board repka-back` |
+| `repka/scripts/kanban.py` | то же, `--board repka-meta` |
+| `repka-back-fastapi/scripts/docs_status.py` | `validate_kanban` уходит в ядро; проверка refs — валидатор доски (OQ5) |
+| `.pre-commit-config.yaml:150`, `justfile:900` | проверка kanban-части убирается или читает дамп |
+| `docs/kanban/index.html` ×2 | без правок: `fetch("tasks.json")` читает дамп того же формата |
+| `~/code/kanban-tui/tui.py` | заменяется `kanban-gui` на GPUI (D30) |
+| `/task` (`repka-back-fastapi/.claude/commands/task.md`) | вызовы `uv run python scripts/kanban.py` → `kanban` |
+| `/merge-train` | + шаги `kanban validate` → исправление или карточка → `kanban export --commit` |
+| `~/.claude/skills/rtask/SKILL.md` | удаляется (D28); логику двух реп — в `/task` + конфиг доски |
+| `~/.claude/skills/rmerge-train/SKILL.md` | удаляется (D28) |
+| `docs/kanban/README.md` ×2 | раздел «Как править» переписать |
+
+## Code Style
+
+- Rust: переходы — чистые функции в `kanban-core` без I/O, по смыслу как
+  `apply_*` в `kanban.py:181`:
+
+  ```rust
+  pub fn apply_take(task: &Task, actor: &Actor) -> Result<Vec<Event>, KanbanError>
+  ```
+
+  Демон применяет `Vec<Event>` в транзакции. Тесты переходов не требуют БД.
+- Общие типы — в `kanban-core`, как `taskd-core` в `~/code/taskd`.
+- TypeScript mod: по примерам plugin-authoring (`atom`/`read`/`update`, `$.ui.resolve(e)`).
+
+## Git Workflow
+
+- Репозиторий `~/code/kanban`, ветка `main`, коммиты `<type>: <description>`.
+- Правки в `repka*` и skills — отдельными ветками в своих репозиториях, после готовности приложения.
+
+## Boundaries
+
+### ✅ Always do
+- Мутация только через демон, одна транзакция на команду.
+- Каждая мутация пишет событие в `events`.
+- Ошибка инварианта → отказ, exit 1, БД не меняется.
+
+### ⚠️ Ask first
+- Изменение схемы SQLite после первой миграции реальных досок.
+- Правки в `repka-back-fastapi`, `repka`, `~/.claude/skills/*`.
+- Удаление старых `kanban.py`.
+
+### 🚫 Never do
+- Писать в SQLite не из демона.
+- Коммитить файл БД в git.
+- Менять `tasks.json` в репозиториях руками или в обход `export`.
+
+## Acceptance criteria
+
+- [ ] `kanban import` обеих досок → `kanban export` даёт файл, равный исходнику (кроме `meta.generated`).
+- [ ] 15 команд CLI проходят те же предусловия, что `apply_*` в `kanban.py` (тесты на каждый переход).
+- [ ] 6 параллельных клиентов × 100 мутаций: все события в `events`, `seq` без дыр, инварианты держатся.
+- [ ] `GET /events?since=N` возвращает событие ≤ 100 ms после commit мутации.
+- [ ] `index.html` обеих досок открывает дамп без правок.
+- [ ] Mod: в `repka-back-fastapi` показывает доску бэка, в других местах — мета-доску (OQ3).
+- [ ] Mod: фильтр по статусу; выбор задачи открывает карточку (note, status, acceptance + state).
+- [ ] Mod: кнопка «Взять» запускает `/task <id>`; карточка обновляется без ручного действия.
+- [ ] `/merge-train` заканчивается одним коммитом дампа.
+
+## Open Questions
+
+**OQ1. Язык и стек.** Decision: Rust (D9). Инварианты `apply_*` переписываются;
+контрактный тест import→export страхует перенос.
+
+**OQ2. `actor`.** Decision: `CLAUDE_CODE_SESSION_ID` + git-ветка cwd (D10);
+без переменной — git author (D19). Переменная есть в env Bash-вызовов агента
+(проверено в сессии 2.1.287).
+
+**OQ3. Привязка cwd → доска.** Decision: через конфиг (D11), `.kanban` в корне
+проекта (D14), несколько досок в хранилище (D15), обход вниз + переключатель (D16),
+уникальный id доски (D17). Открыто:
+- **OQ3d.** Decision: D22, по образцу `_main_checkout` (`repka-back-fastapi/scripts/kanban.py:79`).
+- **OQ3e.** Decision: D20.
+- **OQ3f.** Decision: D21. Сравнение путей — после `realpath` (симлинки, `~`).
+
+**OQ4. Импорт истории.** Decision: решаем в процессе (D13).
+
+**OQ5. Валидаторы доски (проверка refs по файлам).**
+Decision: D23, D26. Поток одной мутации:
+
+1. Демон читает снимок задачи и её `version`.
+2. Валидатор проверяет снимок с изменением. Валидаторы разных мутаций работают параллельно.
+3. Писатель (один) в транзакции сравнивает `version`. Совпала → запись + событие, `version + 1`.
+   Не совпала → шаг 1 заново (лимит повторов в конфиге).
+4. Клиент получает `ok` или exit 1.
+
+У вызова валидатора есть таймаут (в конфиге доски). По таймауту мутация отклоняется.
+Схема: `tasks.version INTEGER NOT NULL DEFAULT 0`.
+
+**OQ10. Глобальная валидация.** Decision: D27.
+- Команда: `kanban validate [--board B]` — отчёт по всей доске, exit 1 при ошибках.
+- Шаги в конце `/merge-train`:
+  1. `kanban validate`;
+  2. ошибка → агент исправляет на месте или делает `kanban add` с карточкой;
+  3. `kanban export --commit` — дамп уже без исправленных ошибок.
+
+**OQ6. `domains` и `counts`.**
+Decision: D24. `GROUP BY` по `tasks` на ~1000 строк занимает миллисекунды,
+кэш не нужен. Команда `sync` удаляется. `export` пишет `domains` в дамп для `index.html`.
+
+**OQ7. `kanban-tui`.** Decision: read-only TUI-клиент демона (D12).
+
+**OQ9. Стек TUI.**
+Options:
+1. Rust (ratatui) в этом же workspace — один стек, общие типы с ядром; текущий `tui.py` (26 KB, Textual) переписывается.
+2. Python + Textual — правится существующий `tui.py`: источник данных `tasks.json` → long-poll демона.
+Decision: GPUI (D30), см. OQ12.
+
+**OQ11. Единые `/task` и `/merge-train`.** Decision: D28, D29.
+- Поведение под проект: `.kanban` задаёт правила доски по умолчанию (репозитории,
+  интеграционные ветки, команды тестов), карточка их уточняет для своей задачи.
+ : при конфликте побеждает карточка.
+- ⚠️ `repka-back-fastapi/.claude/commands/task.md` и `merge-train.md` носят те же имена,
+  что и глобальные skills. Их нужно удалить при миграции, иначе в проекте будет два `/task`.
+
+**OQ12. Вьюер на GPUI.** Decision: D30. GPUI — pre-1.0, Linux X11 и Wayland.
+Компоненты — `gpui-kit` (longbridge). Crate `crates/kanban-gui/`.
+
+**OQ8. Запуск демона.**
+Decision: D25. Mod запускает демон тем же путём: `$.process.run(["kanban", "daemon", "ensure"])`
+при `session.start`.
+
+## Non-Goals
+
+- Веб-UI вместо `index.html`.
+- Многопользовательский доступ по сети, авторизация.
+- Двусторонняя синхронизация дамп ↔ БД.
+- Новые рабочие потоки сверх объединения `/task`/`/rtask` и `/merge-train`/`/rmerge-train` (D28).
