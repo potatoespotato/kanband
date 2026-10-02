@@ -1,0 +1,217 @@
+{
+  "meta": {
+    "title": "kanban",
+    "epics": {}
+  },
+  "domains": [
+    {
+      "key": "cli",
+      "title": "cli",
+      "counts": {
+        "cli": "1/1"
+      },
+      "gaps": 0,
+      "key_gap": "",
+      "hub": null
+    },
+    {
+      "key": "core",
+      "title": "core",
+      "counts": {
+        "core": "2/2"
+      },
+      "gaps": 0,
+      "key_gap": "",
+      "hub": null
+    },
+    {
+      "key": "daemon",
+      "title": "daemon",
+      "counts": {
+        "daemon": "1/1"
+      },
+      "gaps": 0,
+      "key_gap": "",
+      "hub": null
+    },
+    {
+      "key": "gui",
+      "title": "gui",
+      "counts": {
+        "gui": "0/1"
+      },
+      "gaps": 1,
+      "key_gap": "",
+      "hub": null
+    },
+    {
+      "key": "migr",
+      "title": "migr",
+      "counts": {
+        "migration": "0/4"
+      },
+      "gaps": 4,
+      "key_gap": "",
+      "hub": null
+    },
+    {
+      "key": "mod",
+      "title": "mod",
+      "counts": {
+        "mod": "1/2"
+      },
+      "gaps": 1,
+      "key_gap": "",
+      "hub": null
+    },
+    {
+      "key": "skills",
+      "title": "skills",
+      "counts": {
+        "skills": "0/1"
+      },
+      "gaps": 1,
+      "key_gap": "",
+      "hub": null
+    }
+  ],
+  "tasks": [
+    {
+      "id": "core-1",
+      "domain": "core",
+      "layer": "core",
+      "title": "Каркас workspace, модель, конфиг доски, поиск досок",
+      "status": "done",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Этапы 0–1. Коммиты: c891d64, 1d48fc6.",
+      "acceptance": []
+    },
+    {
+      "id": "core-2",
+      "domain": "core",
+      "layer": "core",
+      "title": "SQLite: схема с инвариантами, операции в транзакциях, import/export",
+      "status": "done",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Этап 2 + переделка под БД. Коммиты: 1a00e99, 8e940a7, 863b08c.",
+      "acceptance": []
+    },
+    {
+      "id": "daemon-1",
+      "domain": "daemon",
+      "layer": "daemon",
+      "title": "kanband: один писатель, пул читателей, валидаторы D26, long-poll",
+      "status": "done",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Этап 3. Коммиты: 11be599, b515a6c.",
+      "acceptance": []
+    },
+    {
+      "id": "cli-1",
+      "domain": "cli",
+      "layer": "cli",
+      "title": "CLI kanban: команды, actor, ready из worktree, export --commit, автозапуск",
+      "status": "done",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Этап 4. Коммит: f33976b.",
+      "acceptance": []
+    },
+    {
+      "id": "mod-1",
+      "domain": "mod",
+      "layer": "mod",
+      "title": "Mod: сайдбар, фильтр, карточка, «Взять»",
+      "status": "done",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Этап 5. Коммиты: 0a47000, 1bad55b.",
+      "acceptance": []
+    },
+    {
+      "id": "mod-2",
+      "domain": "mod",
+      "layer": "mod",
+      "title": "Проверить mod в живой сессии на доске kanban",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": "HIGH",
+      "note": "claude --plugin-dir ~/code/kanban/mod из ~/code/kanban. Alias kanban в shell указывает на старый TUI — mod вызывает бинарник напрямую, но для ручной проверки нужен абсолютный путь или migr-4.",
+      "acceptance": []
+    },
+    {
+      "id": "skills-1",
+      "domain": "skills",
+      "layer": "skills",
+      "title": "Единые skills /task и /merge-train в skills/, симлинки в ~/.claude/skills (D28, D29)",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": "HIGH",
+      "note": "Поведение проекта — из .kanban и карточки. /merge-train заканчивается kanban validate → исправление или карточка → kanban export --commit (D27).",
+      "acceptance": []
+    },
+    {
+      "id": "migr-1",
+      "domain": "migr",
+      "layer": "migration",
+      "title": "Решить судьбу карточек in_progress на доске бэка перед переключением",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": null,
+      "note": "На доске repka-back-fastapi 3 карточки in_progress: дождаться завершения или импортировать как есть.",
+      "acceptance": []
+    },
+    {
+      "id": "migr-2",
+      "domain": "migr",
+      "layer": "migration",
+      "title": "Доска repka-back-fastapi: .kanban, import, удалить scripts/kanban.py и project-команды task/merge-train, правка pre-commit/justfile",
+      "status": "todo",
+      "blocked_by": [
+        "skills-1",
+        "migr-1"
+      ],
+      "severity": null,
+      "note": "Потребители: docs_status.py (validate_kanban), .pre-commit-config.yaml:150, justfile:900, docs/kanban/README.md.",
+      "acceptance": []
+    },
+    {
+      "id": "migr-3",
+      "domain": "migr",
+      "layer": "migration",
+      "title": "Мета-доска repka: .kanban, import, удалить /rtask, /rmerge-train, scripts/kanban.py",
+      "status": "todo",
+      "blocked_by": [
+        "skills-1"
+      ],
+      "severity": null,
+      "note": "Логика двух репозиториев (repos.json, pair:) — в .kanban и /task.",
+      "acceptance": []
+    },
+    {
+      "id": "migr-4",
+      "domain": "migr",
+      "layer": "migration",
+      "title": "Установка: kanban/kanband в ~/.local/bin, CLAUDE_CODE_PLUGIN_DIRS для mod",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Конфликт имён: в shell alias kanban → python ~/code/kanban-tui/tui.py. Решить до установки.",
+      "acceptance": []
+    },
+    {
+      "id": "gui-1",
+      "domain": "gui",
+      "layer": "gui",
+      "title": "kanban-gui на GPUI (D30), замена kanban-tui",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": null,
+      "note": "GPUI pre-1.0, Linux X11/Wayland, компоненты gpui-kit (longbridge). Read-only клиент демона.",
+      "acceptance": []
+    }
+  ]
+}
