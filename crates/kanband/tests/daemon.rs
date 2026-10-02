@@ -155,11 +155,15 @@ fn mutate_reports_result_and_error_kinds() {
     let h = Harness::start("");
     let done = h.mutate("a", Command::Take { id: "c-1".into() }).unwrap();
     assert_eq!(done.summary, "take c-1");
-    let task = &h.board().dump["tasks"][1];
+    let board = h.board();
+    let task = &board.dump["tasks"][1];
     assert_eq!(
         (task["id"].as_str(), task["status"].as_str()),
         (Some("c-1"), Some("in_progress"))
     );
+    let times = &board.times["c-1"];
+    assert!(times.updated_at >= times.created_at && !times.created_at.is_empty());
+    assert!(task.get("updated_at").is_none(), "время не попадает в дамп");
     assert_eq!(
         kind(h.mutate("a", Command::Take { id: "c-1".into() })),
         ErrorKind::Rejected

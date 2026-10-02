@@ -219,16 +219,17 @@ async fn board(
 ) -> Reply<BoardDump> {
     let (config, storage) = opened(&app, &req.board)?;
     let c = config.clone();
-    let (text, seq) = with_reader(&storage, move |s| {
+    let (text, seq, times) = with_reader(&storage, move |s| {
         Ok((
             s.export(&c.board_id, &c.rules.dump, Some(&c.folder))?,
             s.last_seq(&c.board_id)?,
+            s.times(&c.board_id)?,
         ))
     })
     .await?;
     let dump: Value =
         serde_json::from_str(&text).map_err(|e| error(ErrorKind::Internal, e.to_string()))?;
-    Ok(Json(BoardDump { seq, dump }))
+    Ok(Json(BoardDump { seq, dump, times }))
 }
 
 /// Long-poll: события после `since`; пусто — ждать до `timeout_ms` (не больше 30 с).

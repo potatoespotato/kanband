@@ -231,3 +231,59 @@ fn reopen_keeps_schema_version() {
         .unwrap();
     assert_eq!(v, MIGRATIONS.len() as i64);
 }
+
+#[test]
+fn edit_moves_updated_at_and_keeps_created_at() {
+    let (mut store, _) = store();
+    let before = store.times("b").unwrap();
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        ["x-1", "x-2", "x-3"],
+        "время у каждой карточки"
+    );
+    assert!(
+        before
+            .values()
+            .all(|t| t.created_at == t.updated_at && !t.created_at.is_empty())
+    );
+    // NOW — миллисекунды: пауза, чтобы правка легла в другое время.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let note = Command::Edit {
+        id: "x-3".into(),
+        edit: Edit {
+            note: Some("n".into()),
+            ..Edit::default()
+        },
+    };
+    store.commit("b", &note, &rules(), "me", None).unwrap();
+    let after = store.times("b").unwrap();
+    assert_eq!(after["x-3"].created_at, before["x-3"].created_at);
+    assert!(after["x-3"].updated_at > before["x-3"].updated_at);
+    assert_eq!(after["x-1"], before["x-1"], "чужая карточка не тронута");
+}
+
+#[test]
+fn migration_backfills_created_at_from_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("k.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO boards (id, meta, updated_at) VALUES ('b', '{}', '2026-01-01T00:00:00.000Z');
+             INSERT INTO tasks (board_id, id, position, domain, title, status, note, fields,
+                                has_acceptance, updated_at)
+             VALUES ('b', 'x-1', 0, 'x', 't', 'todo', '', '{}', 0, '2026-01-02T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.times("b").unwrap()["x-1"],
+        TaskTimes {
+            created_at: "2026-01-02T00:00:00.000Z".into(),
+            updated_at: "2026-01-02T00:00:00.000Z".into(),
+        }
+    );
+}

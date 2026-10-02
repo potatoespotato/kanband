@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 
 pub use ops::{Committed, Prepared};
 
+pub use crate::api::TaskTimes;
 use crate::config::DomainRules;
 use crate::dump::{self, Snapshot};
 use crate::error::KanbanError;
@@ -343,6 +344,23 @@ impl Store {
         )?)
     }
 
+    /// `created_at`/`updated_at` карточек доски по id. После `import` (D3) у всех — время импорта.
+    pub fn times(&self, board_id: &str) -> Result<BTreeMap<String, TaskTimes>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, created_at, updated_at FROM tasks WHERE board_id = ?1")?;
+        let rows = stmt.query_map([board_id], |r| {
+            Ok((
+                r.get(0)?,
+                TaskTimes {
+                    created_at: r.get(1)?,
+                    updated_at: r.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn events_since(&self, board_id: &str, since: i64, limit: usize) -> Result<Vec<EventRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, board_id, task_id, at, actor, op, field, old, new FROM events
@@ -549,8 +567,8 @@ pub(crate) fn insert_task_row(
     tx.execute(
         &format!(
             "INSERT INTO tasks (board_id, id, position, domain, title, status, branch, note, fields,
-                                has_acceptance, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, {NOW})"
+                                has_acceptance, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, {NOW}, {NOW})"
         ),
         params![
             board_id,

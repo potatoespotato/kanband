@@ -15,6 +15,7 @@
 //!
 //! Ошибка — статус ≠ 200 и `ApiError`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -52,11 +53,20 @@ pub struct BoardRequest {
     pub board: BoardRef,
 }
 
-/// Дамп в формате `tasks.json` + курсор, с которого слушать `/events`.
+/// Дамп в формате `tasks.json` + курсор, с которого слушать `/events` + время карточек по id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardDump {
     pub seq: i64,
     pub dump: Value,
+    #[serde(default)]
+    pub times: BTreeMap<String, TaskTimes>,
+}
+
+/// Время карточки. В дамп не входит: дамп уходит в git (D2), время дало бы шум в диффе.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskTimes {
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

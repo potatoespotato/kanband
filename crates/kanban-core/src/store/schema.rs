@@ -2,7 +2,8 @@
 //! Триггеры — страховка: операции проверяют предусловия раньше и дают понятный текст.
 
 /// Миграции по порядку; `PRAGMA user_version` = число применённых.
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE boards (
   id TEXT PRIMARY KEY,
   meta TEXT NOT NULL CHECK (json_valid(meta)),
@@ -119,4 +120,10 @@ WHEN NEW.state = 'met' AND (
   SELECT status FROM tasks WHERE board_id = NEW.board_id AND id = NEW.task_id
 ) = 'todo'
 BEGIN SELECT RAISE(ABORT, 'инвариант: todo с закрытыми пунктами acceptance'); END;
-"#];
+"#,
+    // Время создания. ADD COLUMN NOT NULL требует константу по умолчанию; старым строкам — updated_at.
+    r#"
+ALTER TABLE tasks ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET created_at = updated_at;
+"#,
+];
