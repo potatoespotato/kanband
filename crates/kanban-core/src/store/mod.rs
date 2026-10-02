@@ -130,6 +130,42 @@ impl Store {
         Ok(ids)
     }
 
+    /// Заводит пустую доску (`kanban init`). Доска уже есть — отказ, данные не трогаются.
+    pub fn create(&mut self, board_id: &str, title: Option<&str>, actor: &str) -> Result<i64> {
+        let tx = self.conn.transaction()?;
+        let exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM boards WHERE id = ?1", [board_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if exists.is_some() {
+            return Err(
+                KanbanError::Rejected(format!("доска {board_id} уже есть в хранилище")).into(),
+            );
+        }
+        let mut meta = Map::new();
+        if let Some(title) = title {
+            meta.insert("title".into(), title.into());
+        }
+        meta.insert("epics".into(), Value::Object(Map::new()));
+        tx.execute(
+            &format!("INSERT INTO boards (id, meta, updated_at) VALUES (?1, ?2, {NOW})"),
+            params![board_id, json(&meta)],
+        )?;
+        let seq = insert_event(
+            &tx,
+            board_id,
+            None,
+            actor,
+            "create",
+            None,
+            &Value::Null,
+            &Value::Object(meta),
+        )?;
+        tx.commit()?;
+        Ok(seq)
+    }
+
     /// Заменяет доску снимком целиком (D3). Ограничения схемы проверяют снимок; одно событие `import`.
     pub fn import(&mut self, board_id: &str, snapshot: &Snapshot, actor: &str) -> Result<i64> {
         let tx = self.conn.transaction()?;

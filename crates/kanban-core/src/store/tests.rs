@@ -203,6 +203,23 @@ fn commit_after_concurrent_write_conflicts() {
 }
 
 #[test]
+fn create_makes_empty_board_once() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create("n", Some("New"), "me").unwrap();
+    assert!(store.tasks("n", &Filter::default()).unwrap().is_empty());
+    assert_eq!(store.meta("n").unwrap()["title"], "New");
+    assert!(matches!(
+        store.create("n", None, "me"),
+        Err(StoreError::Kanban(KanbanError::Rejected(_)))
+    ));
+    let take = Command::Take { id: "zz-1".into() };
+    assert!(matches!(
+        store.commit("n", &take, &rules(), "me", None),
+        Err(StoreError::Kanban(KanbanError::NotFound(_)))
+    ));
+}
+
+#[test]
 fn reopen_keeps_schema_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("k.db");

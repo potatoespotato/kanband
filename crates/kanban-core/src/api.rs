@@ -8,6 +8,7 @@
 //! | `/task` | `TaskRequest` | карточка (`Value`) |
 //! | `/tasks` | `TasksRequest` | `Vec<Value>` |
 //! | `/events` | `EventsRequest` | `Events` (long-poll) |
+//! | `/create` | `CreateRequest` | `Mutated` |
 //! | `/import` | `ImportRequest` | `Mutated` |
 //! | `/export` | `BoardRequest` | `Exported` |
 //! | `/validate` | `BoardRequest` | `Validated` |
@@ -93,6 +94,14 @@ pub struct Events {
     pub events: Vec<Value>,
     /// Курсор для следующего запроса.
     pub last_seq: i64,
+}
+
+/// Пустая доска в хранилище из `.kanban` (`kanban init`); `title` — из конфига.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRequest {
+    #[serde(flatten)]
+    pub board: BoardRef,
+    pub actor: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

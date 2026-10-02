@@ -13,8 +13,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use kanban_core::KanbanError;
 use kanban_core::api::{
-    ApiError, BoardDump, BoardRequest, ErrorKind, Events, EventsRequest, Exported, ImportRequest,
-    MutateRequest, Mutated, TaskRequest, TasksRequest, Validated,
+    ApiError, BoardDump, BoardRequest, CreateRequest, ErrorKind, Events, EventsRequest, Exported,
+    ImportRequest, MutateRequest, Mutated, TaskRequest, TasksRequest, Validated,
 };
 use kanban_core::config::BoardConfig;
 use kanban_core::dump;
@@ -63,6 +63,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/task", post(task))
         .route("/tasks", post(tasks))
         .route("/events", post(events))
+        .route("/create", post(create))
         .route("/import", post(import))
         .route("/export", post(export))
         .route("/validate", post(validate_board))
@@ -255,6 +256,28 @@ async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>
         // Изменение могло прийти от другой доски того же хранилища: перечитать и ждать дальше.
         let _ = tokio::time::timeout_at(deadline, changed.changed()).await;
     }
+}
+
+async fn create(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<CreateRequest>,
+) -> Reply<Mutated> {
+    let (config, storage) = opened(&app, &req.board)?;
+    let c = config.clone();
+    let seq = with_writer(&storage, move |s| {
+        s.create(&c.board_id, c.title.as_deref(), &req.actor)
+    })
+    .await?;
+    notify(&storage, seq);
+    let name = config
+        .title
+        .clone()
+        .unwrap_or_else(|| config.board_id.clone());
+    Ok(Json(Mutated {
+        summary: format!("create {name}"),
+        first_seq: seq,
+        last_seq: seq,
+    }))
 }
 
 async fn import(

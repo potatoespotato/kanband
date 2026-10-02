@@ -4,13 +4,13 @@ mod daemon;
 mod env;
 mod output;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use kanban_core::api::{
-    BoardRequest, EventsRequest, Exported, ImportRequest, MutateRequest, Mutated, TaskRequest,
-    TasksRequest, Validated,
+    BoardRequest, CreateRequest, EventsRequest, Exported, ImportRequest, MutateRequest, Mutated,
+    TaskRequest, TasksRequest, Validated,
 };
 use kanban_core::client::{Client, ClientError, default_socket};
 use kanban_core::command::Command;
@@ -475,7 +475,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             storage,
             title,
             export,
-        } => init(&ctx.cwd, storage, title, export),
+        } => init(&ctx, storage, title, export),
         Cmd::Daemon {
             action: DaemonAction::Ensure,
         } => {
@@ -559,7 +559,12 @@ fn export(ctx: &Ctx, commit: bool, out: Option<PathBuf>) -> Result<ExitCode, Str
     std::fs::write(&path, &exported.text).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("{}", path.display());
     if commit {
-        let message = format!("docs(kanban): export {}", selected.config.board_id);
+        let name = selected
+            .config
+            .title
+            .as_deref()
+            .unwrap_or(&selected.config.board_id);
+        let message = format!("docs(kanban): export {name}");
         let committed = env::git_commit(&selected.config.folder, &path, &message)?;
         eprintln!(
             "{}",
@@ -573,13 +578,14 @@ fn export(ctx: &Ctx, commit: bool, out: Option<PathBuf>) -> Result<ExitCode, Str
     Ok(ExitCode::SUCCESS)
 }
 
+/// `.kanban` в корне проекта (D14) и пустая доска в хранилище. Доска не завелась — файл убирается.
 fn init(
-    cwd: &Path,
+    ctx: &Ctx,
     storage: Option<PathBuf>,
     title: Option<String>,
     export: Option<PathBuf>,
 ) -> Result<ExitCode, String> {
-    let root = env::project_root(cwd);
+    let root = env::project_root(&ctx.cwd);
     let path = root.join(discover::FILE_NAME);
     if path.exists() {
         return Err(format!("{} уже есть", path.display()));
@@ -590,9 +596,9 @@ fn init(
         .unwrap_or_else(|| "board".into());
     let storage =
         storage.unwrap_or_else(|| PathBuf::from(format!("~/.local/share/kanban/{name}.db")));
+    let board_id = uuid::Uuid::new_v4().to_string();
     let mut text = format!(
-        "board_id: {}\nfolder: {}\nstorage: {}\n",
-        uuid::Uuid::new_v4(),
+        "board_id: {board_id}\nfolder: {}\nstorage: {}\n",
         root.display(),
         storage.display()
     );
@@ -603,6 +609,23 @@ fn init(
         text.push_str(&format!("export: {}\n", export.display()));
     }
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    println!("{}", path.display());
-    Ok(ExitCode::SUCCESS)
+    let req = CreateRequest {
+        board: kanban_core::api::BoardRef {
+            config: path.clone(),
+            board_id,
+        },
+        actor: env::actor(&ctx.cwd),
+    };
+    match ctx.call::<_, Mutated>("/create", &req) {
+        Ok(done) => {
+            println!("{}", path.display());
+            eprintln!("{}", done.summary);
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            std::fs::remove_file(&path)
+                .map_err(|rm| format!("{e}; {} не удалён: {rm}", path.display()))?;
+            Err(format!("доска не заведена, {} убран: {e}", path.display()))
+        }
+    }
 }

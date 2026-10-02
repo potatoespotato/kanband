@@ -118,6 +118,12 @@ fn agent_flow_from_init_to_export() {
         !w.kanban(&proj, &["init"]).status.success(),
         "второй init не затирает .kanban"
     );
+    // init заводит доску сразу: пустой list без import.
+    assert!(w.ok(&proj, &["list"]).is_empty());
+    assert!(
+        w.ok(&proj, &["events"]).contains(" create "),
+        "событие create в журнале"
+    );
 
     let fixture = w.dir.path().join("fixture.json");
     std::fs::write(&fixture, FIXTURE).unwrap();
@@ -293,4 +299,18 @@ fn cli_starts_daemon_on_demand() {
         .arg("-f")
         .arg(socket.to_str().unwrap())
         .status();
+}
+
+#[test]
+fn init_rolls_back_kanban_file_when_board_cannot_be_created() {
+    let w = World::new();
+    let proj = w.dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let out = w.kanban(&proj, &["init", "--storage", "/proc/kanban-nope/k.db"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("доска не заведена"));
+    assert!(
+        !proj.join(".kanban").exists(),
+        ".kanban без доски не остаётся"
+    );
 }
