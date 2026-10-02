@@ -4,13 +4,14 @@ pub mod command;
 pub mod config;
 pub mod discover;
 pub mod dump;
+pub mod error;
+pub mod fields;
 pub mod model;
 pub mod mutation;
 #[cfg(feature = "store")]
 pub mod store;
-pub mod transitions;
 pub mod validate;
 
+pub use error::KanbanError;
 pub use model::{AcceptanceItem, AcceptanceState, Board, Status, Task};
-pub use mutation::{Change, Field, Mutation, Op};
-pub use transitions::KanbanError;
+pub use mutation::{Change, Field, Op};

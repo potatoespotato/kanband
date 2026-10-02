@@ -4,10 +4,22 @@
 
 use std::collections::HashSet;
 
-use crate::model::{AcceptanceState, Board, Status, Task};
-use crate::transitions::unmet_labels;
+use crate::model::{AcceptanceItem, AcceptanceState, Board, Status, Task};
+
+/// Номера незакрытых пунктов: `#1`, `#3`.
+pub fn unmet_labels(items: &[AcceptanceItem]) -> Vec<String> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.state != AcceptanceState::Met)
+        .map(|(n, _)| format!("#{}", n + 1))
+        .collect()
+}
 
 /// Ошибки инвариантов; пустой список — доска цела.
+///
+/// Для доски вне БД: файл перед `import` и `/validate` (D27). В хранилище те же
+/// инварианты держит схема.
 pub fn validate(board: &Board) -> Vec<String> {
     let mut errors = Vec::new();
     let mut ids = HashSet::new();

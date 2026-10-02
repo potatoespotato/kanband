@@ -10,7 +10,7 @@ use kanban_core::api::{
 };
 use kanban_core::client::{Client, ClientError};
 use kanban_core::command::Command;
-use kanban_core::transitions::Edit;
+use kanban_core::fields::Edit;
 use kanband::{AppState, router};
 
 const BOARD: &str = r#"{

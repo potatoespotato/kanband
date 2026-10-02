@@ -9,12 +9,12 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use kanban_core::api::{
-    BoardDump, BoardRequest, EventsRequest, Exported, ImportRequest, MutateRequest, Mutated,
-    Validated,
+    BoardRequest, EventsRequest, Exported, ImportRequest, MutateRequest, Mutated, TaskRequest,
+    TasksRequest, Validated,
 };
 use kanban_core::client::{Client, ClientError, default_socket};
 use kanban_core::command::Command;
-use kanban_core::transitions::{Edit, NewTask};
+use kanban_core::fields::{Edit, NewTask};
 use kanban_core::{Status, discover};
 use serde_json::{Map, Value};
 
@@ -205,14 +205,12 @@ impl Ctx {
         })
     }
 
-    fn dump(&self, selected: &env::Selected) -> Result<Value, String> {
-        let dump: BoardDump = self.call(
-            "/board",
-            &BoardRequest {
-                board: selected.board_ref(),
-            },
-        )?;
-        Ok(dump.dump)
+    fn task(&self, selected: &env::Selected, id: &str) -> Result<Value, String> {
+        let req = TaskRequest {
+            board: selected.board_ref(),
+            id: id.to_owned(),
+        };
+        self.call("/task", &req)
     }
 
     fn mutate(&self, command: Command) -> Result<ExitCode, String> {
@@ -293,12 +291,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             },
         }),
         Cmd::Show { id } => {
-            let dump = ctx.dump(&ctx.select()?)?;
-            let task = output::find_task(&dump, &id)
-                .ok_or_else(|| format!("карточка '{id}' не найдена"))?;
+            let task = ctx.task(&ctx.select()?, &id)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(task).expect("JSON serializes")
+                serde_json::to_string_pretty(&task).expect("JSON serializes")
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -308,8 +304,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             fields,
             json,
         } => {
-            let dump = ctx.dump(&ctx.select()?)?;
-            let rows = output::filter(&dump, status.as_deref(), domain.as_deref(), &fields);
+            let status = status
+                .map(|s| {
+                    serde_json::from_value::<Status>(Value::String(s.clone()))
+                        .map_err(|_| format!("статус '{s}' неизвестен"))
+                })
+                .transpose()?;
+            let req = TasksRequest {
+                board: ctx.select()?.board_ref(),
+                status,
+                domain,
+                fields,
+            };
+            let rows: Vec<Value> = ctx.call("/tasks", &req)?;
             if json {
                 println!(
                     "{}",
@@ -437,8 +444,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 /// Ветка для `ready`: cwd обязан быть checkout-ом репозитория карточки.
 fn ready_branch(ctx: &Ctx, id: &str) -> Result<String, String> {
     let selected = ctx.select()?;
-    let dump = ctx.dump(&selected)?;
-    let task = output::find_task(&dump, id).ok_or_else(|| format!("карточка '{id}' не найдена"))?;
+    let task = ctx.task(&selected, id)?;
     let repo_name = task.get("repo").and_then(Value::as_str);
     let repos = &selected.config.rules.repos;
     let repo = match repo_name {

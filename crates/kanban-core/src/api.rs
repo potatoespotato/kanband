@@ -5,6 +5,8 @@
 //! | `/health` | — | `{"ok": true}` |
 //! | `/mutate` | `MutateRequest` | `Mutated` |
 //! | `/board` | `BoardRequest` | `BoardDump` |
+//! | `/task` | `TaskRequest` | карточка (`Value`) |
+//! | `/tasks` | `TasksRequest` | `Vec<Value>` |
 //! | `/events` | `EventsRequest` | `Events` (long-poll) |
 //! | `/import` | `ImportRequest` | `Mutated` |
 //! | `/export` | `BoardRequest` | `Exported` |
@@ -54,6 +56,26 @@ pub struct BoardRequest {
 pub struct BoardDump {
     pub seq: i64,
     pub dump: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskRequest {
+    #[serde(flatten)]
+    pub board: BoardRef,
+    pub id: String,
+}
+
+/// Фильтр списка; условия через И, выполняются в SQL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TasksRequest {
+    #[serde(flatten)]
+    pub board: BoardRef,
+    #[serde(default)]
+    pub status: Option<crate::model::Status>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

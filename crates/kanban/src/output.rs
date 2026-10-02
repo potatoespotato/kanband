@@ -2,27 +2,6 @@
 
 use serde_json::Value;
 
-pub fn find_task<'a>(dump: &'a Value, id: &str) -> Option<&'a Value> {
-    dump["tasks"].as_array()?.iter().find(|t| t["id"] == id)
-}
-
-pub fn filter<'a>(
-    dump: &'a Value,
-    status: Option<&str>,
-    domain: Option<&str>,
-    fields: &[(String, String)],
-) -> Vec<&'a Value> {
-    let Some(tasks) = dump["tasks"].as_array() else {
-        return Vec::new();
-    };
-    tasks
-        .iter()
-        .filter(|t| status.is_none_or(|s| t["status"] == s))
-        .filter(|t| domain.is_none_or(|d| t["domain"] == d))
-        .filter(|t| fields.iter().all(|(k, v)| t[k.as_str()] == v.as_str()))
-        .collect()
-}
-
 pub fn list_line(t: &Value) -> String {
     let text = |key: &str| t[key].as_str().unwrap_or_default().to_owned();
     let repo = t["repo"]

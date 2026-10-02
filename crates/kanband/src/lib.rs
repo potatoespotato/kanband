@@ -14,18 +14,18 @@ use axum::{Json, Router};
 use kanban_core::KanbanError;
 use kanban_core::api::{
     ApiError, BoardDump, BoardRequest, ErrorKind, Events, EventsRequest, Exported, ImportRequest,
-    MutateRequest, Mutated, Validated,
+    MutateRequest, Mutated, TaskRequest, TasksRequest, Validated,
 };
 use kanban_core::config::BoardConfig;
-use kanban_core::dump::{self, Snapshot};
-use kanban_core::store::{ApplyOutcome, Store};
+use kanban_core::dump;
+use kanban_core::store::{Committed, Filter, Store, StoreError};
 use kanban_core::validate::validate;
 use serde_json::{Value, json};
 
 pub use state::AppState;
 use state::{Storage, error};
 
-/// Сколько раз пересчитать мутацию, если `version` карточки ушла вперёд (D26).
+/// Сколько раз повторить мутацию, если затронутые карточки изменились после валидации (D26).
 pub const MAX_RETRIES: usize = 8;
 const EVENTS_PAGE: usize = 500;
 const MAX_WAIT: Duration = Duration::from_secs(30);
@@ -60,6 +60,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", post(|| async { Json(json!({ "ok": true })) }))
         .route("/mutate", post(mutate))
         .route("/board", post(board))
+        .route("/task", post(task))
+        .route("/tasks", post(tasks))
         .route("/events", post(events))
         .route("/import", post(import))
         .route("/export", post(export))
@@ -67,29 +69,32 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-fn internal(e: impl std::fmt::Display) -> ApiError {
-    error(ErrorKind::Internal, e.to_string())
+/// Ошибка хранилища → ошибка API: предусловие, инвариант, отсутствие — по своим видам.
+fn store_error(e: StoreError) -> ApiError {
+    match e {
+        StoreError::NoBoard(_) => error(ErrorKind::NotFound, e.to_string()),
+        StoreError::Kanban(k) => match k {
+            KanbanError::NotFound(_) => error(ErrorKind::NotFound, k.to_string()),
+            KanbanError::Rejected(_) => error(ErrorKind::Rejected, k.to_string()),
+            KanbanError::Config(_) => error(ErrorKind::Config, k.to_string()),
+            KanbanError::Invariant(_) => error(ErrorKind::Invalid, k.to_string()),
+        },
+        other => error(ErrorKind::Internal, other.to_string()),
+    }
 }
 
 /// Работа с хранилищем вне async-потока: rusqlite блокирующий.
 async fn with_store<T: Send + 'static>(
     storage: &Arc<Storage>,
-    f: impl FnOnce(&mut Store) -> Result<T, ApiError> + Send + 'static,
+    f: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let storage = storage.clone();
     tokio::task::spawn_blocking(move || {
         let mut store = storage.store.lock().expect("store lock");
-        f(&mut store)
+        f(&mut store).map_err(store_error)
     })
     .await
-    .map_err(internal)?
-}
-
-fn load(store: &Store, board_id: &str) -> Result<Snapshot, ApiError> {
-    store.load(board_id).map_err(|e| match e {
-        kanban_core::store::StoreError::NoBoard(_) => error(ErrorKind::NotFound, e.to_string()),
-        other => internal(other),
-    })
+    .map_err(|e| error(ErrorKind::Internal, e.to_string()))?
 }
 
 fn notify(storage: &Storage, seq: i64) {
@@ -100,104 +105,133 @@ fn notify(storage: &Storage, seq: i64) {
     });
 }
 
-fn kanban_error(e: KanbanError) -> ApiError {
-    match e {
-        KanbanError::NotFound(_) => error(ErrorKind::NotFound, e.to_string()),
-        KanbanError::Rejected(_) => error(ErrorKind::Rejected, e.to_string()),
-        KanbanError::Config(_) => error(ErrorKind::Config, e.to_string()),
-    }
+fn opened(
+    app: &AppState,
+    board: &kanban_core::api::BoardRef,
+) -> Result<(Arc<BoardConfig>, Arc<Storage>), ApiError> {
+    let config = app.board(board)?;
+    let storage = app.storage(&config.storage)?;
+    Ok((config, storage))
 }
 
-/// Поток D26: снимок → переход → валидаторы параллельно → запись при той же `version`.
+/// D26: без валидаторов — одна транзакция. С валидаторами — `prepare` (выполнить и
+/// откатить) → валидаторы параллельно, без лока → `commit` при той же `version`.
 async fn mutate(
     State(app): State<Arc<AppState>>,
     Json(req): Json<MutateRequest>,
 ) -> Reply<Mutated> {
-    let config = app.board(&req.board)?;
-    let storage = app.storage(&config.storage)?;
+    let (config, storage) = opened(&app, &req.board)?;
+    let req = Arc::new(req);
     for _ in 0..MAX_RETRIES {
-        let board_id = config.board_id.clone();
-        let (snapshot, versions) = with_store(&storage, move |store| {
-            Ok((
-                load(store, &board_id)?,
-                store.versions(&board_id).map_err(internal)?,
-            ))
+        let checked = if config.rules.validators.is_empty() {
+            None
+        } else {
+            let (c, r) = (config.clone(), req.clone());
+            let prepared = with_store(&storage, move |s| {
+                s.prepare(&c.board_id, &r.command, &c.rules)
+            })
+            .await?;
+            validators::check_mutation(&config, &prepared)
+                .await
+                .map_err(|errors| error(ErrorKind::Validator, errors.join("\n")))?;
+            Some(prepared)
+        };
+        let (c, r) = (config.clone(), req.clone());
+        let committed = with_store(&storage, move |s| {
+            s.commit(
+                &c.board_id,
+                &r.command,
+                &c.rules,
+                &r.actor,
+                checked.as_ref(),
+            )
         })
         .await?;
-        let mutation = req
-            .command
-            .run(&snapshot.board, &config.rules)
-            .map_err(kanban_error)?;
-        validators::check_mutation(&config, &snapshot.board, &mutation)
-            .await
-            .map_err(|errors| error(ErrorKind::Validator, errors.join("\n")))?;
-        let (board_id, actor, m) = (config.board_id.clone(), req.actor.clone(), mutation.clone());
-        let outcome = with_store(&storage, move |store| {
-            store
-                .apply(&board_id, &m, &actor, &versions)
-                .map_err(internal)
-        })
-        .await?;
-        match outcome {
-            ApplyOutcome::Applied {
+        match committed {
+            Committed::Applied {
+                summary,
                 first_seq,
                 last_seq,
             } => {
                 notify(&storage, last_seq);
                 return Ok(Json(Mutated {
-                    summary: mutation.summary,
+                    summary,
                     first_seq,
                     last_seq,
                 }));
             }
-            ApplyOutcome::Conflict => continue,
-            ApplyOutcome::Invalid(errors) => {
-                return Err(error(ErrorKind::Invalid, errors.join("\n")).into());
-            }
+            Committed::Conflict => continue,
         }
     }
     Err(error(
         ErrorKind::Conflict,
-        format!("доска меняется слишком часто: {MAX_RETRIES} повторов"),
+        format!("карточки меняются слишком часто: {MAX_RETRIES} повторов"),
     )
     .into())
 }
 
-fn render(config: &BoardConfig, snapshot: &Snapshot) -> String {
-    dump::render(snapshot, &config.rules.dump, Some(&config.folder))
+fn task_value(config: &BoardConfig, t: &kanban_core::Task) -> Value {
+    Value::Object(dump::task_object(t, &config.rules.dump.key_order))
+}
+
+async fn task(State(app): State<Arc<AppState>>, Json(req): Json<TaskRequest>) -> Reply<Value> {
+    let (config, storage) = opened(&app, &req.board)?;
+    let board_id = config.board_id.clone();
+    let id = req.id.clone();
+    let found = with_store(&storage, move |s| s.task(&board_id, &id)).await?;
+    let t = found.ok_or_else(|| {
+        error(
+            ErrorKind::NotFound,
+            format!("карточка '{}' не найдена", req.id),
+        )
+    })?;
+    Ok(Json(task_value(&config, &t)))
+}
+
+async fn tasks(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<TasksRequest>,
+) -> Reply<Vec<Value>> {
+    let (config, storage) = opened(&app, &req.board)?;
+    let board_id = config.board_id.clone();
+    let filter = Filter {
+        ids: None,
+        status: req.status,
+        domain: req.domain,
+        fields: req.fields,
+    };
+    let found = with_store(&storage, move |s| s.tasks(&board_id, &filter)).await?;
+    Ok(Json(found.iter().map(|t| task_value(&config, t)).collect()))
 }
 
 async fn board(
     State(app): State<Arc<AppState>>,
     Json(req): Json<BoardRequest>,
 ) -> Reply<BoardDump> {
-    let config = app.board(&req.board)?;
-    let storage = app.storage(&config.storage)?;
-    let board_id = config.board_id.clone();
-    let (snapshot, seq) = with_store(&storage, move |store| {
+    let (config, storage) = opened(&app, &req.board)?;
+    let c = config.clone();
+    let (text, seq) = with_store(&storage, move |s| {
         Ok((
-            load(store, &board_id)?,
-            store.last_seq(&board_id).map_err(internal)?,
+            s.export(&c.board_id, &c.rules.dump, Some(&c.folder))?,
+            s.last_seq(&c.board_id)?,
         ))
     })
     .await?;
-    let dump: Value = serde_json::from_str(&render(&config, &snapshot)).map_err(internal)?;
+    let dump: Value =
+        serde_json::from_str(&text).map_err(|e| error(ErrorKind::Internal, e.to_string()))?;
     Ok(Json(BoardDump { seq, dump }))
 }
 
 /// Long-poll: события после `since`; пусто — ждать до `timeout_ms` (не больше 30 с).
 async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>) -> Reply<Events> {
-    let config = app.board(&req.board)?;
-    let storage = app.storage(&config.storage)?;
+    let (config, storage) = opened(&app, &req.board)?;
     let mut changed = storage.seq.subscribe();
-    let wait = Duration::from_millis(req.timeout_ms).min(MAX_WAIT);
-    let deadline = tokio::time::Instant::now() + wait;
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(req.timeout_ms).min(MAX_WAIT);
     loop {
         let (board_id, since) = (config.board_id.clone(), req.since);
-        let page = with_store(&storage, move |store| {
-            store
-                .events_since(&board_id, since, EVENTS_PAGE)
-                .map_err(internal)
+        let page = with_store(&storage, move |s| {
+            s.events_since(&board_id, since, EVENTS_PAGE)
         })
         .await?;
         if !page.is_empty() || tokio::time::Instant::now() >= deadline {
@@ -211,12 +245,7 @@ async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>
             }));
         }
         // Изменение могло прийти от другой доски того же хранилища: перечитать и ждать дальше.
-        if tokio::time::timeout_at(deadline, changed.changed())
-            .await
-            .is_err()
-        {
-            continue;
-        }
+        let _ = tokio::time::timeout_at(deadline, changed.changed()).await;
     }
 }
 
@@ -224,10 +253,10 @@ async fn import(
     State(app): State<Arc<AppState>>,
     Json(req): Json<ImportRequest>,
 ) -> Reply<Mutated> {
-    let config = app.board(&req.board)?;
-    let storage = app.storage(&config.storage)?;
+    let (config, storage) = opened(&app, &req.board)?;
     let snapshot =
         dump::parse(&req.text).map_err(|e| error(ErrorKind::BadRequest, e.to_string()))?;
+    // Схема отклонит битый снимок и сама; проверка здесь даёт список всех ошибок, а не первую.
     let errors = validate(&snapshot.board);
     if !errors.is_empty() {
         return Err(error(ErrorKind::Invalid, errors.join("\n")).into());
@@ -238,10 +267,8 @@ async fn import(
         snapshot.board.tasks.len()
     );
     let board_id = config.board_id.clone();
-    let seq = with_store(&storage, move |store| {
-        store
-            .import(&board_id, &snapshot, &req.actor)
-            .map_err(internal)
+    let seq = with_store(&storage, move |s| {
+        s.import(&board_id, &snapshot, &req.actor)
     })
     .await?;
     notify(&storage, seq);
@@ -256,28 +283,26 @@ async fn export(
     State(app): State<Arc<AppState>>,
     Json(req): Json<BoardRequest>,
 ) -> Reply<Exported> {
-    let config = app.board(&req.board)?;
-    let storage = app.storage(&config.storage)?;
-    let board_id = config.board_id.clone();
-    let snapshot = with_store(&storage, move |store| load(store, &board_id)).await?;
+    let (config, storage) = opened(&app, &req.board)?;
+    let c = config.clone();
+    let text = with_store(&storage, move |s| {
+        s.export(&c.board_id, &c.rules.dump, Some(&c.folder))
+    })
+    .await?;
     let path = config.export.as_ref().map(|p| config.folder.join(p));
-    Ok(Json(Exported {
-        text: render(&config, &snapshot),
-        path,
-    }))
+    Ok(Json(Exported { text, path }))
 }
 
-/// D27: инварианты ядра + валидаторы доски в режиме `board`.
+/// D27: инварианты на всей доске + валидаторы доски в режиме `board`.
 async fn validate_board(
     State(app): State<Arc<AppState>>,
     Json(req): Json<BoardRequest>,
 ) -> Reply<Validated> {
-    let config = app.board(&req.board)?;
-    let storage = app.storage(&config.storage)?;
+    let (config, storage) = opened(&app, &req.board)?;
     let board_id = config.board_id.clone();
-    let snapshot = with_store(&storage, move |store| load(store, &board_id)).await?;
-    let mut errors = validate(&snapshot.board);
-    if let Err(more) = validators::check_board(&config, &snapshot.board).await {
+    let board = with_store(&storage, move |s| s.board(&board_id)).await?;
+    let mut errors = validate(&board);
+    if let Err(more) = validators::check_board(&config, &board).await {
         errors.extend(more);
     }
     Ok(Json(Validated { errors }))

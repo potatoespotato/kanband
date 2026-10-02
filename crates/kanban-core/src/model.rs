@@ -99,14 +99,4 @@ impl Board {
     pub fn get(&self, id: &str) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
     }
-
-    pub fn get_mut(&mut self, id: &str) -> Option<&mut Task> {
-        self.tasks.iter_mut().find(|t| t.id == id)
-    }
-
-    pub fn dependents<'a>(&'a self, label: &'a str) -> impl Iterator<Item = &'a Task> + 'a {
-        self.tasks
-            .iter()
-            .filter(move |t| t.blocked_by.iter().any(|b| b == label))
-    }
 }

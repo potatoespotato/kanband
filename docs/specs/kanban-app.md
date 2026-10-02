@@ -99,52 +99,40 @@ kanban-tui ───────────┘                            │
                                                    └─ export ──> <repo>/docs/kanban/tasks.json
 ```
 
-- Только `kanband` пишет в БД. Мутация = одна транзакция: проверка
-  предусловий → изменение → валидация → запись в `events` → commit.
+- Только `kanband` пишет в БД. Мутация — операция в транзакции `BEGIN IMMEDIATE`:
+  точечное чтение строк карточки → предусловия → `UPDATE`/`INSERT`/`DELETE` →
+  `events` → commit (`crates/kanban-core/src/store/ops.rs`). Доска целиком в память
+  не грузится; целиком её читают только `export`, `/board`, `/validate`.
+- Инварианты держит схема: CHECK, FK (блокер → карточка или эпик), триггеры
+  (`crates/kanban-core/src/store/schema.rs`). Предусловия операций дают понятный текст
+  раньше, схема — страховка от любой записи в обход.
+- С валидаторами (D26): `prepare` выполняет операцию и откатывает её → валидаторы
+  параллельно, без лока → `commit` повторяет операцию, если `version` затронутых
+  карточек не изменилась.
+- Чтение — запросами: `/task`, `/tasks` с фильтром в SQL; `domains.counts` — `GROUP BY` (D24).
 - `events.seq` — монотонный курсор. Клиент держит `since` и получает
   события после него. Это и есть push для mod и TUI.
 - ⚠️ `$.http.fetch` отдаёт ответ после чтения всего тела. Поэтому для mod —
   long-poll, а не SSE (проверено в `claude-code.d.ts`, `http.fetch`).
 
-## Модель данных (черновик)
+## Модель данных
 
-```sql
-CREATE TABLE boards (
-  id TEXT PRIMARY KEY,            -- 'repka-back', 'repka-meta'
-  title TEXT NOT NULL,
-  config JSON NOT NULL            -- схема fields, statuses, validators, repos, правила /task (D29)
-);
-CREATE TABLE tasks (
-  board_id TEXT NOT NULL REFERENCES boards(id),
-  id TEXT NOT NULL,               -- '<domain>-<n>'
-  domain TEXT NOT NULL,
-  title TEXT NOT NULL,
-  status TEXT NOT NULL,           -- todo | in_progress | to_merge | done | divergence
-  branch TEXT,
-  note TEXT NOT NULL DEFAULT '',
-  fields JSON NOT NULL DEFAULT '{}',   -- layer, kind, severity, refs, repo, priority…
-  taken_by TEXT, taken_at TEXT,
-  version INTEGER NOT NULL DEFAULT 0,  -- optimistic check, D26
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (board_id, id)
-);
-CREATE TABLE blockers (board_id, task_id, label, PRIMARY KEY (board_id, task_id, label));
-CREATE TABLE acceptance (board_id, task_id, idx INTEGER, text, check_ref, state, PRIMARY KEY (board_id, task_id, idx));
-CREATE TABLE events (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  board_id TEXT NOT NULL, task_id TEXT,
-  at TEXT NOT NULL, actor TEXT NOT NULL,
-  op TEXT NOT NULL,               -- take | ready | acceptance-met | edit …
-  field TEXT, old JSON, new JSON
-);
-CREATE INDEX events_board_seq ON events(board_id, seq);
-CREATE INDEX tasks_board_status ON tasks(board_id, status);
-CREATE INDEX blockers_label ON blockers(board_id, label);   -- unblock / done ищут зависимых по label
-```
+Схема — `crates/kanban-core/src/store/schema.rs`. Таблицы: `boards` (meta), `epics`,
+`domains` (ручная часть), `tasks` (ядро + `fields` JSON + `version`), `blockers`
+(`blocker_task` XOR `epic`, оба под FK), `acceptance`, `events`.
 
-`blocked_by` и `acceptance` вынесены в таблицы: `done` снимает блокер у всех
-зависимых, а `acceptance-met` меняет один пункт. В JSON-колонке это был бы
-read-modify-write.
+Что гарантирует схема, а не код:
+
+| Инвариант | Механизм |
+|---|---|
+| статус из списка; acceptance `open`/`met` | CHECK |
+| `to_merge` ⇒ `branch` | CHECK |
+| `met` ⇒ `check`, `open` ⇒ без `check` | CHECK |
+| блокер существует (карточка или эпик) | FK |
+| блокер не закрыт | триггер на INSERT blockers |
+| закрытая карточка не в чужом `blocked_by` | триггер на UPDATE status |
+| `to_merge` ⇒ все пункты acceptance `met` | триггер на UPDATE status |
+| `todo` ⇒ нет пунктов `met` | триггеры на tasks и acceptance |
 
 ## Commands
 

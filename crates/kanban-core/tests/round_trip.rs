@@ -89,7 +89,7 @@ fn real_boards_survive_import_export() {
         store
             .import("board", &dump::parse(&original_text).unwrap(), "test")
             .unwrap();
-        let exported_text = dump::render(&store.load("board").unwrap(), &rules, None);
+        let exported_text = store.export("board", &rules, None).unwrap();
         let exported: Value = serde_json::from_str(&exported_text).unwrap();
 
         drop_null_branch(&mut original);

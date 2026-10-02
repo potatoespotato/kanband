@@ -1,11 +1,8 @@
-//! Команда клиента: то, что CLI и mod шлют демону, а демон превращает в `Mutation`.
+//! Команда клиента: то, что CLI и mod шлют демону. Выполняет её `store::Store`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::BoardRules;
-use crate::model::Board;
-use crate::mutation::Mutation;
-use crate::transitions::{self as tr, Edit, KanbanError, NewTask};
+use crate::fields::{Edit, NewTask};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -56,28 +53,6 @@ pub enum Command {
         id: String,
         edit: Edit,
     },
-}
-
-impl Command {
-    pub fn run(&self, board: &Board, rules: &BoardRules) -> Result<Mutation, KanbanError> {
-        match self {
-            Self::Take { id } => tr::take(board, id),
-            Self::Ready { id, branch } => tr::ready(board, rules, id, branch),
-            Self::Unready { id } => tr::unready(board, id),
-            Self::Reset { id } => tr::reset(board, id),
-            Self::Done { id } => tr::done(board, id),
-            Self::Diverge { id, note } => tr::diverge(board, rules, id, note),
-            Self::Block { id, label } => tr::block(board, id, label),
-            Self::Unblock { label } => tr::unblock(board, label),
-            Self::AcceptanceAdd { id, texts } => tr::acceptance_add(board, id, texts),
-            Self::AcceptanceMet { id, index, check } => {
-                tr::acceptance_met(board, id, *index, check)
-            }
-            Self::AcceptanceClear { id } => tr::acceptance_clear(board, id),
-            Self::Add { task } => tr::add(board, rules, task.clone()),
-            Self::Edit { id, edit } => tr::edit(board, rules, id, edit.clone()),
-        }
-    }
 }
 
 #[cfg(test)]

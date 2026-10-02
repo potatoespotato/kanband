@@ -9,46 +9,29 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use kanban_core::Board;
 use kanban_core::config::{BoardConfig, Validator};
-use kanban_core::{Board, Mutation};
+use kanban_core::store::Prepared;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-/// Все проверки мутации параллельно. `Err` — причины отказов.
-pub async fn check_mutation(
-    config: &BoardConfig,
-    before: &Board,
-    mutation: &Mutation,
-) -> Result<(), Vec<String>> {
-    if config.rules.validators.is_empty() {
-        return Ok(());
-    }
-    let mut after = before.clone();
-    if let Err(e) = after.apply(mutation) {
-        return Err(vec![e.to_string()]);
-    }
-    let mut ids: Vec<&str> = mutation
-        .changes
-        .iter()
-        .map(|c| c.task_id.as_str())
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
+/// Все проверки мутации параллельно: по вызову на затронутую карточку и валидатор.
+pub async fn check_mutation(config: &BoardConfig, prepared: &Prepared) -> Result<(), Vec<String>> {
     let mut jobs = JoinSet::new();
-    for id in ids {
-        let changes: Vec<_> = mutation
+    for (id, before) in &prepared.before {
+        let changes: Vec<_> = prepared
             .changes
             .iter()
-            .filter(|c| c.task_id == id)
+            .filter(|c| &c.task_id == id)
             .collect();
         let input = json!({
             "mode": "mutation",
             "board_id": config.board_id,
-            "op": mutation.op,
-            "task_before": before.get(id),
-            "task_after": after.get(id),
+            "op": prepared.op,
+            "task_before": before,
+            "task_after": prepared.after.get(id),
             "changes": changes,
         });
         for validator in &config.rules.validators {
@@ -56,7 +39,7 @@ pub async fn check_mutation(
                 validator.clone(),
                 config.folder.clone(),
                 input.clone(),
-                id.to_owned(),
+                id.clone(),
             ));
         }
     }
