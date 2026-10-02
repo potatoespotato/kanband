@@ -39,8 +39,8 @@ function look(status: string): Look {
 
 // Поколение цикла: смена доски гасит прежний long-poll; перезагрузка модуля начинает счёт заново.
 let generation = 0
-// Ключ элемента под focus ring панели: от него считают j/k.
-let focusedKey: string | null = null
+// id строки под focus ring панели: от него считают j/k. Пишут move() и ui.focus (только строки задач).
+let cursor: string | null = null
 
 export function visible(rows: KanbanTask[], status: string): KanbanTask[] {
   return status === 'all' ? rows : rows.filter(t => t.status === status)
@@ -198,15 +198,16 @@ async function choose($: EngineInterface, index: number): Promise<void> {
 
 async function move($: EngineInterface, by: 1 | -1): Promise<void> {
   const [rows, status, folded] = await Promise.all([read($, tasks), read($, filter), read($, collapsed)])
-  const current = focusedKey?.startsWith('task:') ? focusedKey.slice('task:'.length) : null
-  const target = step(order(sections(rows, status, folded)), current, by)
+  const target = step(order(sections(rows, status, folded)), cursor, by)
   if (target === undefined) {
     return
   }
   const moved = await $.ui.focus({ requestId: PANE, key: `task:${target}` })
   if ('deny' in moved) {
     $.ui.toast(`kanban: ${moved.deny}`)
+    return
   }
+  cursor = target
 }
 
 function toggle(folded: string[], status: string): string[] {
@@ -235,8 +236,8 @@ export const register: Register = (on, options) => {
 
   on('ui.focus', { requestId: PANE }, async (_$, e, next) => {
     const result = await next(e)
-    if (!('deny' in result)) {
-      focusedKey = e.element ?? null
+    if (!('deny' in result) && e.element?.startsWith('task:')) {
+      cursor = e.element.slice('task:'.length)
     }
     return result
   })
@@ -398,8 +399,7 @@ export const register: Register = (on, options) => {
             <Button key="take" variant="primary" label={`Взять → /${taskCommand}`} onPress={() => take($, taskCommand, task.id)} />
           )}
           <Button key="back" hotkey="q" label="Назад · q" onPress={() => update($, selected, () => null)} />
-        </Box>
-      </Box>
+        </Box>      </Box>
     )
   })
 }
