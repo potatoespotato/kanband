@@ -31,6 +31,7 @@ declare module 'claude-code' {
       filter: string
       selected: string | null
       error: string | null
+      collapsed: string[]
     }
   }
 }

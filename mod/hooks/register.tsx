@@ -18,9 +18,29 @@ const tasks = atom({ plugin: 'kanban', key: 'tasks' } as const, [] as KanbanTask
 const filter = atom({ plugin: 'kanban', key: 'filter' } as const, 'all')
 const selected = atom({ plugin: 'kanban', key: 'selected' } as const, null as string | null)
 const failure = atom({ plugin: 'kanban', key: 'error' } as const, null as string | null)
+const collapsed = atom({ plugin: 'kanban', key: 'collapsed' } as const, ['done'] as string[])
+
+/** Порядок секций в режиме `all`: done последним, он свёрнут по умолчанию. */
+export const SECTIONS = ['todo', 'in_progress', 'to_merge', 'divergence', 'done'] as const
+
+type Look = { glyph: string; color: string; label: string }
+
+const LOOKS: Record<string, Look> = {
+  todo: { glyph: '○', color: 'blue', label: 'TODO' },
+  in_progress: { glyph: '◐', color: 'yellow', label: 'IN PROGRESS' },
+  to_merge: { glyph: '◆', color: 'cyan', label: 'TO MERGE' },
+  divergence: { glyph: '⚠', color: 'red', label: 'DIVERGENCE' },
+  done: { glyph: '✓', color: 'green', label: 'DONE' },
+}
+
+function look(status: string): Look {
+  return LOOKS[status] ?? { glyph: '?', color: 'gray', label: status.toUpperCase() }
+}
 
 // Поколение цикла: смена доски гасит прежний long-poll; перезагрузка модуля начинает счёт заново.
 let generation = 0
+// Ключ элемента под focus ring панели: от него считают j/k.
+let focusedKey: string | null = null
 
 export function visible(rows: KanbanTask[], status: string): KanbanTask[] {
   return status === 'all' ? rows : rows.filter(t => t.status === status)
@@ -28,6 +48,44 @@ export function visible(rows: KanbanTask[], status: string): KanbanTask[] {
 
 export function fit(text: string, width: number): string {
   return text.length <= width ? text : `${text.slice(0, Math.max(0, width - 1))}…`
+}
+
+export type Section = { status: string; rows: KanbanTask[]; isCollapsed: boolean; isHeaded: boolean }
+
+/** `all` — секции по статусу, пустые скрыты; один статус — плоский список без заголовка. */
+export function sections(rows: KanbanTask[], status: string, folded: readonly string[]): Section[] {
+  if (status !== 'all') {
+    return [{ status, rows: visible(rows, status), isCollapsed: false, isHeaded: false }]
+  }
+  const known: readonly string[] = SECTIONS
+  const extra = [...new Set(rows.map(t => t.status).filter(s => !known.includes(s)))]
+  return [...SECTIONS, ...extra]
+    .map(s => ({ status: s, rows: visible(rows, s), isCollapsed: folded.includes(s), isHeaded: true }))
+    .filter(s => s.rows.length > 0)
+}
+
+/** id строк в порядке отрисовки: по ним ходят j/k. */
+export function order(parts: Section[]): string[] {
+  return parts.flatMap(p => (p.isCollapsed ? [] : p.rows.map(t => t.id)))
+}
+
+/** Соседняя строка по `by`; фокус вне строк — первая (j) или последняя (k). */
+export function step(ids: string[], current: string | null, by: 1 | -1): string | undefined {
+  const at = current === null ? -1 : ids.indexOf(current)
+  if (at === -1) {
+    return by === 1 ? ids[0] : ids[ids.length - 1]
+  }
+  return ids[Math.min(ids.length - 1, Math.max(0, at + by))]
+}
+
+/** Есть блокер, который ещё не done. */
+export function isBlocked(task: KanbanTask, rows: KanbanTask[]): boolean {
+  return task.blocked_by.some(id => rows.find(r => r.id === id)?.status !== 'done')
+}
+
+export function bar(met: number, total: number, width: number): string {
+  const full = total === 0 ? 0 : Math.round((met / total) * width)
+  return `${'█'.repeat(full)}${'░'.repeat(width - full)}`
 }
 
 function message(err: unknown): string {
@@ -138,6 +196,23 @@ async function choose($: EngineInterface, index: number): Promise<void> {
   restart($)
 }
 
+async function move($: EngineInterface, by: 1 | -1): Promise<void> {
+  const [rows, status, folded] = await Promise.all([read($, tasks), read($, filter), read($, collapsed)])
+  const current = focusedKey?.startsWith('task:') ? focusedKey.slice('task:'.length) : null
+  const target = step(order(sections(rows, status, folded)), current, by)
+  if (target === undefined) {
+    return
+  }
+  const moved = await $.ui.focus({ requestId: PANE, key: `task:${target}` })
+  if ('deny' in moved) {
+    $.ui.toast(`kanban: ${moved.deny}`)
+  }
+}
+
+function toggle(folded: string[], status: string): string[] {
+  return folded.includes(status) ? folded.filter(s => s !== status) : [...folded, status]
+}
+
 export const register: Register = (on, options) => {
   const bin = String(options.kanban_bin ?? 'kanban')
   const taskCommand = String(options.task_command ?? 'task')
@@ -158,19 +233,41 @@ export const register: Register = (on, options) => {
     return { text: 'Доска открыта в сайдбаре.' }
   })
 
+  on('ui.focus', { requestId: PANE }, async (_$, e, next) => {
+    const result = await next(e)
+    if (!('deny' in result)) {
+      focusedKey = e.element ?? null
+    }
+    return result
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const width = Math.max(20, e.props.bodyColumns)
-    const [list, index, rows, status, open, err] = await Promise.all([
+    const [list, index, rows, status, open, err, folded] = await Promise.all([
       read($, boards),
       read($, current),
       read($, tasks),
       read($, filter),
       read($, selected),
       read($, failure),
+      read($, collapsed),
     ])
+    const board = list[index]
+    const summary = SECTIONS.map(s => [s, visible(rows, s).length] as const)
+      .filter(([, n]) => n > 0)
+      .map(([s, n]) => `${n} ${s}`)
+      .join(' · ')
     const header = (
       <Box flexDirection="column">
+        <Box justifyContent="space-between" columnGap={1}>
+          <Text bold wrap="truncate-end">
+            {board === undefined ? 'Kanban' : (board.title ?? board.board_id)}
+          </Text>
+          <Text dimColor wrap="truncate-end">
+            {summary}
+          </Text>
+        </Box>
         {list.length > 1 && (
           <Box flexWrap="wrap" columnGap={1}>
             {list.map((b, i) => (
@@ -184,57 +281,123 @@ export const register: Register = (on, options) => {
             ))}
           </Box>
         )}
-        <Box flexWrap="wrap" columnGap={1}>
-          {FILTERS.map(f => (
-            <Button key={`filter:${f}`} plain dimColor={f !== status} label={f} onPress={() => update($, filter, () => f)} />
+        <Box flexWrap="wrap" columnGap={2}>
+          {FILTERS.map((f, i) => (
+            <Button
+              key={`filter:${f}`}
+              plain
+              hotkey={String(i + 1)}
+              dimColor={f !== status}
+              label={`${f} ${visible(rows, f).length}`}
+              onPress={() => update($, filter, () => f)}
+            />
           ))}
         </Box>
+        <Text dimColor>{'─'.repeat(width)}</Text>
         {err !== null && <Text color="red">{fit(err, width * 3)}</Text>}
       </Box>
     )
     const task = open === null ? undefined : rows.find(t => t.id === open)
     if (task === undefined) {
-      const shown = visible(rows, status)
+      const parts = sections(rows, status, folded)
+      const idWidth = Math.max(0, ...rows.map(t => t.id.length))
+      const row = (t: KanbanTask, indent: number) => {
+        const items = t.acceptance ?? []
+        const progress = items.length === 0 ? '' : `${items.filter(i => i.state === 'met').length}/${items.length}`
+        const mark = isBlocked(t, rows) ? { glyph: '⊘', color: 'yellow' } : look(t.status)
+        const room = width - indent - 2 - (progress === '' ? 0 : progress.length + 1)
+        return (
+          <Box key={`row:${t.id}`} paddingLeft={indent} columnGap={1} hover={{ backgroundColor: 'gray' }}>
+            <Text color={mark.color}>{mark.glyph}</Text>
+            <Box flexGrow={1}>
+              <Button
+                key={`task:${t.id}`}
+                plain
+                dimColor={t.status === 'done'}
+                label={fit(`${t.id.padEnd(idWidth)}  ${t.title}`, room)}
+                onPress={() => update($, selected, () => t.id)}
+              />
+            </Box>
+            {progress !== '' && <Text dimColor>{progress}</Text>}
+          </Box>
+        )
+      }
       return (
         <Box flexDirection="column">
           {header}
-          <Text dimColor>{`${shown.length} из ${rows.length}`}</Text>
-          {shown.map(t => (
-            <Button
-              key={`task:${t.id}`}
-              plain
-              dimColor={t.status === 'done' || t.status === 'divergence'}
-              label={fit(`${t.id}  ${t.status}  ${t.title}`, width)}
-              onPress={() => update($, selected, () => t.id)}
-            />
-          ))}
+          {parts.map(part => {
+            const l = look(part.status)
+            return (
+              <Box key={`section:${part.status}`} flexDirection="column">
+                {part.isHeaded && (
+                  <Box columnGap={1}>
+                    <Text color={l.color}>{l.glyph}</Text>
+                    <Button
+                      key={`fold:${part.status}`}
+                      plain
+                      label={`${l.label} · ${part.rows.length} ${part.isCollapsed ? '▸' : '▾'}`}
+                      onPress={() => update($, collapsed, f => toggle(f, part.status))}
+                    />
+                  </Box>
+                )}
+                {!part.isCollapsed && part.rows.map(t => row(t, part.isHeaded ? 2 : 0))}
+              </Box>
+            )
+          })}
+          {rows.length === 0 && <Text dimColor>Задач нет</Text>}
+          <Box columnGap={2} marginTop={1}>
+            <Button key="nav:down" plain hotkey="j" dimColor label="вниз" onPress={() => move($, 1)} />
+            <Button key="nav:up" plain hotkey="k" dimColor label="вверх" onPress={() => move($, -1)} />
+            <Text dimColor>⏎ открыть</Text>
+          </Box>
         </Box>
       )
     }
     const items = task.acceptance ?? []
     const met = items.filter(i => i.state === 'met').length
     const canTake = task.status === 'todo' || task.status === 'in_progress'
+    const blocked = isBlocked(task, rows)
+    const l = look(task.status)
+    const inner = Math.max(10, width - 4)
     return (
       <Box flexDirection="column">
         {header}
-        <Text bold wrap="wrap">{`${task.id} · ${task.title}`}</Text>
-        <Text>{`status: ${task.status}${task.branch ? `   branch: ${task.branch}` : ''}`}</Text>
-        {task.blocked_by.length > 0 && <Text color="yellow">{`blocked_by: ${task.blocked_by.join(', ')}`}</Text>}
-        {task.note !== '' && <Text wrap="wrap">{task.note}</Text>}
-        <Text bold>{`acceptance ${met}/${items.length}`}</Text>
-        {items.map((item, i) => (
-          <Box key={`acc:${i}`} flexDirection="column">
-            <Text wrap="wrap" color={item.state === 'met' ? 'green' : undefined}>
-              {`${item.state === 'met' ? '[x]' : '[ ]'} ${i + 1}. ${item.text}`}
-            </Text>
-            {item.check !== null && <Text dimColor>{fit(`    ${item.check}`, width)}</Text>}
+        <Box flexDirection="column" borderStyle="round" borderColor={l.color} paddingX={1}>
+          <Text bold wrap="wrap">{`${task.id} · ${task.title}`}</Text>
+          <Box columnGap={2} flexWrap="wrap">
+            <Text color={l.color}>{`${l.glyph} ${task.status}`}</Text>
+            {task.branch && <Text dimColor>{`⎇ ${task.branch}`}</Text>}
           </Box>
-        ))}
+          {task.blocked_by.length > 0 && (
+            <Text color={blocked ? 'yellow' : undefined} dimColor={!blocked} wrap="wrap">
+              {`⊘ blocked_by: ${task.blocked_by.join(', ')}`}
+            </Text>
+          )}
+          {task.note !== '' && (
+            <Box marginTop={1}>
+              <Markdown text={task.note} />
+            </Box>
+          )}
+          <Box columnGap={1} marginTop={1}>
+            <Text bold>acceptance</Text>
+            <Text color={items.length > 0 && met === items.length ? 'green' : undefined}>
+              {`${bar(met, items.length, 10)} ${met}/${items.length}`}
+            </Text>
+          </Box>
+          {items.map((item, i) => (
+            <Box key={`acc:${i}`} flexDirection="column">
+              <Text wrap="wrap" color={item.state === 'met' ? 'green' : undefined}>
+                {`${item.state === 'met' ? '✓' : '○'} ${i + 1}. ${item.text}`}
+              </Text>
+              {item.check !== null && <Text dimColor>{fit(`    ${item.check}`, inner)}</Text>}
+            </Box>
+          ))}
+        </Box>
         <Box columnGap={2}>
           {canTake && (
             <Button key="take" variant="primary" label={`Взять → /${taskCommand}`} onPress={() => take($, taskCommand, task.id)} />
           )}
-          <Button key="back" label="Назад" onPress={() => update($, selected, () => null)} />
+          <Button key="back" hotkey="q" label="Назад · q" onPress={() => update($, selected, () => null)} />
         </Box>
       </Box>
     )
