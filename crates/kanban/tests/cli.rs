@@ -1,0 +1,266 @@
+//! CLI end-to-end: бинарник `kanban` против демона на временном сокете.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+
+const FIXTURE: &str = r#"{
+  "meta": { "title": "fixture", "epics": {} },
+  "domains": [],
+  "tasks": [
+    { "id": "c-1", "domain": "c", "title": "first", "status": "todo", "blocked_by": [], "note": "", "acceptance": [] },
+    { "id": "c-2", "domain": "c", "title": "second", "status": "todo", "blocked_by": ["c-1"], "note": "", "acceptance": [] }
+  ]
+}"#;
+
+struct World {
+    dir: tempfile::TempDir,
+    socket: PathBuf,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("k.sock");
+        let path = socket.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                tx.send(()).unwrap();
+                let app = kanband::router(Arc::new(kanband::AppState::new(None)));
+                axum::serve(listener, app).await.unwrap();
+            });
+        });
+        rx.recv().unwrap();
+        Self { dir, socket }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn kanban(&self, cwd: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_kanban"))
+            .args(args)
+            .current_dir(cwd)
+            .env("KANBAN_SOCKET", &self.socket)
+            .env("HOME", self.home())
+            .env("XDG_CONFIG_HOME", self.home().join(".config"))
+            .env("CLAUDE_CODE_SESSION_ID", "sess-1")
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = self.kanban(cwd, args);
+        assert!(
+            out.status.success(),
+            "kanban {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn agent_flow_from_init_to_export() {
+    let w = World::new();
+    let proj = w.dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    git(&proj, &["init", "-q", "-b", "qa"]);
+    git(&proj, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    // HOME подменён: identity для `export --commit` — в конфиге самого репозитория.
+    git(&proj, &["config", "user.name", "t"]);
+    git(&proj, &["config", "user.email", "t@t"]);
+
+    let storage = w.dir.path().join("k.db");
+    let created = w.ok(
+        &proj,
+        &[
+            "init",
+            "--storage",
+            storage.to_str().unwrap(),
+            "--export",
+            "docs/kanban/tasks.json",
+        ],
+    );
+    let config = PathBuf::from(created.trim());
+    assert_eq!(
+        config,
+        std::fs::canonicalize(&proj).unwrap().join(".kanban")
+    );
+    let repos = format!(
+        "repos:\n  back: {{ path: {}, integration_branch: qa }}\n",
+        proj.display()
+    );
+    std::fs::write(&config, std::fs::read_to_string(&config).unwrap() + &repos).unwrap();
+    assert!(
+        !w.kanban(&proj, &["init"]).status.success(),
+        "второй init не затирает .kanban"
+    );
+
+    let fixture = w.dir.path().join("fixture.json");
+    std::fs::write(&fixture, FIXTURE).unwrap();
+    assert!(
+        w.ok(&proj, &["import", fixture.to_str().unwrap()])
+            .starts_with("import ")
+    );
+
+    let list = w.ok(&proj, &["list"]);
+    assert!(
+        list.contains("c-2") && list.contains("blocked_by=[\"c-1\"]"),
+        "{list}"
+    );
+    assert_eq!(w.ok(&proj, &["take", "c-1"]).trim(), "take c-1");
+    let again = w.kanban(&proj, &["take", "c-1"]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).starts_with("error: c-1: status='in_progress'"));
+
+    w.ok(&proj, &["acceptance-add", "c-1", "--text", "works"]);
+    w.ok(
+        &proj,
+        &[
+            "acceptance-met",
+            "c-1",
+            "--index",
+            "1",
+            "--check",
+            "tests/t.py::ok",
+        ],
+    );
+
+    // ready из worktree: корень проекта — main-checkout (D22), ветка — ветка worktree.
+    let wt = proj.join(".claude/worktrees/c1");
+    git(
+        &proj,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/c1",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let on_qa = w.kanban(&proj, &["ready", "c-1"]);
+    assert!(String::from_utf8_lossy(&on_qa.stderr).contains("ветка 'qa' не годится"));
+    assert_eq!(w.ok(&wt, &["ready", "c-1"]).trim(), "ready c-1 (feat/c1)");
+    let shown: serde_json::Value = serde_json::from_str(&w.ok(&wt, &["show", "c-1"])).unwrap();
+    assert_eq!(
+        (shown["status"].as_str(), shown["branch"].as_str()),
+        (Some("to_merge"), Some("feat/c1"))
+    );
+
+    w.ok(&proj, &["done", "c-1"]);
+    assert!(w.ok(&proj, &["list", "--status", "todo"]).contains("c-2"));
+    let events = w.ok(&proj, &["events", "--task", "c-1"]);
+    assert!(
+        events.contains("sess-1@feat/c1"),
+        "actor из сессии и ветки worktree: {events}"
+    );
+    assert!(w.kanban(&proj, &["validate"]).status.success());
+
+    let path = w.ok(&proj, &["export", "--commit"]);
+    let dumped: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path.trim()).unwrap()).unwrap();
+    assert_eq!(dumped["tasks"][0]["status"], "done");
+    let second = w.kanban(&proj, &["export", "--commit"]);
+    assert!(String::from_utf8_lossy(&second.stderr).contains("коммит пропущен"));
+    let log = Command::new("git")
+        .arg("-C")
+        .arg(&proj)
+        .args(["log", "--oneline"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("docs(kanban): export"));
+}
+
+#[test]
+fn several_boards_need_explicit_choice() {
+    let w = World::new();
+    let meta = w.dir.path().join("meta");
+    let child = meta.join("front");
+    std::fs::create_dir_all(&child).unwrap();
+    for (dir, id) in [(&meta, "meta"), (&child, "front")] {
+        let text = format!(
+            "board_id: {id}\nfolder: {}\nstorage: {}\n",
+            dir.display(),
+            w.dir.path().join("k.db").display()
+        );
+        std::fs::write(dir.join(".kanban"), text).unwrap();
+    }
+    let boards = w.ok(&meta, &["boards"]);
+    assert_eq!(
+        boards
+            .lines()
+            .map(|l| l.split('\t').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["meta", "front"]
+    );
+    let ambiguous = w.kanban(&meta, &["list"]);
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("укажи --board: meta, front"));
+    let fixture = w.dir.path().join("fixture.json");
+    std::fs::write(&fixture, FIXTURE).unwrap();
+    w.ok(
+        &meta,
+        &["--board", "front", "import", fixture.to_str().unwrap()],
+    );
+    assert!(w.ok(&meta, &["--board", "front", "list"]).contains("c-1"));
+}
+
+/// D25: CLI сам поднимает демон, если сокет молчит. Нужен собранный `kanband` рядом с `kanban`.
+#[test]
+fn cli_starts_daemon_on_demand() {
+    let sibling = PathBuf::from(env!("CARGO_BIN_EXE_kanban")).with_file_name("kanband");
+    if !sibling.is_file() {
+        eprintln!(
+            "{} не собран — пропуск (cargo build -p kanband)",
+            sibling.display()
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("auto.sock");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kanban"))
+            .args(args)
+            .env("KANBAN_SOCKET", &socket)
+            .env("XDG_STATE_HOME", dir.path())
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(&["daemon", "status"]).status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&run(&["daemon", "ensure"]).stdout).trim(),
+        "запущен"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run(&["daemon", "ensure"]).stdout).trim(),
+        "уже работает"
+    );
+    assert!(run(&["daemon", "status"]).status.success());
+    let _ = Command::new("pkill")
+        .arg("-f")
+        .arg(socket.to_str().unwrap())
+        .status();
+}
