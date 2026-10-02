@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { KanbanBoard, KanbanTask } from '../types'
+import type { KanbanBoard, KanbanSort, KanbanTask, KanbanTimes } from '../types'
 
 const PANE = 'kanban'
 const RETRY_MS = 5_000
@@ -19,6 +19,17 @@ const filter = atom({ plugin: 'kanban', key: 'filter' } as const, 'all')
 const selected = atom({ plugin: 'kanban', key: 'selected' } as const, null as string | null)
 const failure = atom({ plugin: 'kanban', key: 'error' } as const, null as string | null)
 const collapsed = atom({ plugin: 'kanban', key: 'collapsed' } as const, ['done'] as string[])
+const times = atom({ plugin: 'kanban', key: 'times' } as const, {} as Record<string, KanbanTimes>)
+const domainOrder = atom({ plugin: 'kanban', key: 'domainOrder' } as const, [] as string[])
+const domain = atom({ plugin: 'kanban', key: 'domain' } as const, null as string | null)
+const sort = atom({ plugin: 'kanban', key: 'sort' } as const, 'id' as KanbanSort)
+const descending = atom({ plugin: 'kanban', key: 'descending' } as const, false)
+
+export const SORTS: readonly { value: KanbanSort; label: string }[] = [
+  { value: 'id', label: 'id' },
+  { value: 'created', label: 'создание' },
+  { value: 'updated', label: 'изменение' },
+]
 
 /** Порядок секций в режиме `all`: done последним, он свёрнут по умолчанию. */
 export const SECTIONS = ['todo', 'in_progress', 'to_merge', 'divergence', 'done'] as const
@@ -48,6 +59,39 @@ export function visible(rows: KanbanTask[], status: string): KanbanTask[] {
 
 export function fit(text: string, width: number): string {
   return text.length <= width ? text : `${text.slice(0, Math.max(0, width - 1))}…`
+}
+
+/** Домены для табов: порядок `domains[]` дампа, затем остальные по алфавиту. */
+export function domainKeys(rows: KanbanTask[], order: readonly string[]): string[] {
+  const rest = [...new Set(rows.map(t => t.domain))].filter(d => !order.includes(d)).sort()
+  return [...order.filter(d => rows.some(t => t.domain === d)), ...rest]
+}
+
+export function inDomain(rows: KanbanTask[], picked: string | null): KanbanTask[] {
+  return picked === null ? rows : rows.filter(t => t.domain === picked)
+}
+
+const byId = new Intl.Collator(undefined, { numeric: true })
+
+export type Arrange = {
+  picked: string | null
+  key: KanbanSort
+  isDescending: boolean
+  stamps: Record<string, KanbanTimes>
+}
+
+/** Фильтр по доменам и сортировка. Равные ключи — в порядке дампа (`position`) при любом направлении. */
+export function arrange(rows: KanbanTask[], how: Arrange): KanbanTask[] {
+  const position = new Map(rows.map((t, i) => [t.id, i]))
+  const stamp = (t: KanbanTask): string => {
+    const at = how.stamps[t.id]
+    return (how.key === 'created' ? at?.created_at : at?.updated_at) ?? ''
+  }
+  const compare = (a: KanbanTask, b: KanbanTask): number =>
+    how.key === 'id' ? byId.compare(a.id, b.id) : stamp(a) < stamp(b) ? -1 : stamp(a) > stamp(b) ? 1 : 0
+  return [...inDomain(rows, how.picked)].sort(
+    (a, b) => (how.isDescending ? -1 : 1) * compare(a, b) || position.get(a.id)! - position.get(b.id)!,
+  )
 }
 
 export type Section = { status: string; rows: KanbanTask[]; isCollapsed: boolean; isHeaded: boolean }
@@ -123,9 +167,27 @@ async function post<T>($: EngineInterface, board: KanbanBoard, route: string, bo
   return JSON.parse(response.text) as T
 }
 
-async function loadBoard($: EngineInterface, board: KanbanBoard): Promise<{ seq: number; rows: KanbanTask[] }> {
-  const answer = await post<{ seq: number; dump: { tasks: KanbanTask[] } }>($, board, '/board', {})
-  return { seq: answer.seq, rows: answer.dump.tasks }
+type Loaded = { seq: number; rows: KanbanTask[]; stamps: Record<string, KanbanTimes>; order: string[] }
+
+async function loadBoard($: EngineInterface, board: KanbanBoard): Promise<Loaded> {
+  const answer = await post<{
+    seq: number
+    dump: { tasks: KanbanTask[]; domains?: { key: string }[] }
+    times?: Record<string, KanbanTimes>
+  }>($, board, '/board', {})
+  return {
+    seq: answer.seq,
+    rows: answer.dump.tasks,
+    // Демон до created_at не отдаёт times: сортировка по времени тогда сводится к порядку дампа.
+    stamps: answer.times ?? {},
+    order: (answer.dump.domains ?? []).map(d => d.key),
+  }
+}
+
+async function apply($: EngineInterface, loaded: Loaded): Promise<void> {
+  await update($, tasks, () => loaded.rows)
+  await update($, times, () => loaded.stamps)
+  await update($, domainOrder, () => loaded.order)
 }
 
 /** Доска целиком при открытии и после каждого события; между ними — long-poll `/events`. */
@@ -137,7 +199,7 @@ async function follow($: EngineInterface, gen: number): Promise<void> {
     }
     try {
       let loaded = await loadBoard($, board)
-      await update($, tasks, () => loaded.rows)
+      await apply($, loaded)
       await update($, failure, () => null)
       let since = loaded.seq
       while (gen === generation) {
@@ -154,7 +216,7 @@ async function follow($: EngineInterface, gen: number): Promise<void> {
         }
         loaded = await loadBoard($, board)
         since = loaded.seq
-        await update($, tasks, () => loaded.rows)
+        await apply($, loaded)
       }
     } catch (err) {
       await update($, failure, () => message(err))
@@ -193,11 +255,25 @@ async function start($: EngineInterface, bin: string, cwd: string): Promise<void
 async function choose($: EngineInterface, index: number): Promise<void> {
   await update($, current, () => index)
   await update($, selected, () => null)
+  // У другой доски свои домены.
+  await update($, domain, () => null)
   restart($)
 }
 
+/** Строки после фильтра по доменам и сортировки: из них строят секции и render, и j/k. */
+async function arranged($: EngineInterface): Promise<KanbanTask[]> {
+  const [rows, picked, key, isDescending, stamps] = await Promise.all([
+    read($, tasks),
+    read($, domain),
+    read($, sort),
+    read($, descending),
+    read($, times),
+  ])
+  return arrange(rows, { picked, key, isDescending, stamps })
+}
+
 async function move($: EngineInterface, by: 1 | -1): Promise<void> {
-  const [rows, status, folded] = await Promise.all([read($, tasks), read($, filter), read($, collapsed)])
+  const [rows, status, folded] = await Promise.all([arranged($), read($, filter), read($, collapsed)])
   const target = step(order(sections(rows, status, folded)), cursor, by)
   if (target === undefined) {
     return
@@ -210,8 +286,8 @@ async function move($: EngineInterface, by: 1 | -1): Promise<void> {
   cursor = target
 }
 
-function toggle(folded: string[], status: string): string[] {
-  return folded.includes(status) ? folded.filter(s => s !== status) : [...folded, status]
+function toggle(list: string[], value: string): string[] {
+  return list.includes(value) ? list.filter(s => s !== value) : [...list, value]
 }
 
 export const register: Register = (on, options) => {
@@ -245,20 +321,42 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const width = Math.max(20, e.props.bodyColumns)
-    const [list, index, rows, status, open, err, folded] = await Promise.all([
-      read($, boards),
-      read($, current),
-      read($, tasks),
-      read($, filter),
-      read($, selected),
-      read($, failure),
-      read($, collapsed),
-    ])
+    const [list, index, rows, status, open, err, folded, order, picked, key, isDescending, shown] =
+      await Promise.all([
+        read($, boards),
+        read($, current),
+        read($, tasks),
+        read($, filter),
+        read($, selected),
+        read($, failure),
+        read($, collapsed),
+        read($, domainOrder),
+        read($, domain),
+        read($, sort),
+        read($, descending),
+        arranged($),
+      ])
     const board = list[index]
+    const ofDomain = inDomain(rows, picked)
+    const ofStatus = visible(rows, status)
     const summary = SECTIONS.map(s => [s, visible(rows, s).length] as const)
       .filter(([, n]) => n > 0)
       .map(([s, n]) => `${n} ${s}`)
       .join(' · ')
+    const rule = <Text dimColor>{'─'.repeat(width)}</Text>
+    // Таб: активный — Text inverse, как кнопка под указателем; не кнопка: нажимать его незачем.
+    const tab = (key: string, label: string, isActive: boolean, onPress: () => unknown, hotkey?: string) =>
+      isActive ? (
+        <Text key={key} inverse>{` ${label} `}</Text>
+      ) : (
+        <Box key={`tab:${key}`} paddingX={1}>
+          {hotkey === undefined ? (
+            <Button key={key} plain dimColor label={label} onPress={onPress} />
+          ) : (
+            <Button key={key} plain hotkey={hotkey} dimColor label={label} onPress={onPress} />
+          )}
+        </Box>
+      )
     const header = (
       <Box flexDirection="column">
         <Box justifyContent="space-between" columnGap={1}>
@@ -282,25 +380,35 @@ export const register: Register = (on, options) => {
             ))}
           </Box>
         )}
-        <Box flexWrap="wrap" columnGap={2}>
-          {FILTERS.map((f, i) => (
-            <Button
-              key={`filter:${f}`}
-              plain
-              hotkey={String(i + 1)}
-              dimColor={f !== status}
-              label={`${f} ${visible(rows, f).length}`}
-              onPress={() => update($, filter, () => f)}
-            />
-          ))}
+        <Box flexWrap="wrap">
+          {FILTERS.map((f, i) =>
+            tab(`filter:${f}`, `${f} ${visible(ofDomain, f).length}`, f === status, () => update($, filter, () => f), String(i + 1)),
+          )}
         </Box>
-        <Text dimColor>{'─'.repeat(width)}</Text>
+        {rule}
+        <Box flexWrap="wrap">
+          {tab('domain:all', `all ${ofStatus.length}`, picked === null, () => update($, domain, () => null))}
+          {domainKeys(rows, order).map(d =>
+            tab(`domain:${d}`, `${d} ${ofStatus.filter(t => t.domain === d).length}`, d === picked, () =>
+              update($, domain, p => (p === d ? null : d)),
+            ),
+          )}
+        </Box>
+        {rule}
+        <Box flexWrap="wrap">
+          <Text dimColor>сорт:</Text>
+          {SORTS.map(s => tab(`sort:${s.value}`, s.label, s.value === key, () => update($, sort, () => s.value)))}
+          <Box paddingX={1}>
+            <Button key="sort:dir" label={isDescending ? '↓' : '↑'} onPress={() => update($, descending, d => !d)} />
+          </Box>
+        </Box>
+        {rule}
         {err !== null && <Text color="red">{fit(err, width * 3)}</Text>}
       </Box>
     )
     const task = open === null ? undefined : rows.find(t => t.id === open)
     if (task === undefined) {
-      const parts = sections(rows, status, folded)
+      const parts = sections(shown, status, folded)
       const idWidth = Math.max(0, ...rows.map(t => t.id.length))
       const row = (t: KanbanTask, indent: number) => {
         const items = t.acceptance ?? []
@@ -345,7 +453,7 @@ export const register: Register = (on, options) => {
               </Box>
             )
           })}
-          {rows.length === 0 && <Text dimColor>Задач нет</Text>}
+          {parts.every(p => p.rows.length === 0) && <Text dimColor>Задач нет</Text>}
           <Box columnGap={2} marginTop={1}>
             <Button key="nav:down" plain hotkey="j" dimColor label="вниз" onPress={() => move($, 1)} />
             <Button key="nav:up" plain hotkey="k" dimColor label="вверх" onPress={() => move($, -1)} />

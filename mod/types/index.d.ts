@@ -22,6 +22,11 @@ export type KanbanTask = {
   repo?: string
 }
 
+/** Время карточки из `/board` (`times`); в дамп не входит. */
+export type KanbanTimes = { created_at: string; updated_at: string }
+
+export type KanbanSort = 'id' | 'created' | 'updated'
+
 declare module 'claude-code' {
   interface PluginState {
     kanban: {
@@ -32,6 +37,13 @@ declare module 'claude-code' {
       selected: string | null
       error: string | null
       collapsed: string[]
+      times: Record<string, KanbanTimes>
+      /** Ключи `domains[]` дампа в его порядке. */
+      domainOrder: string[]
+      /** Выбранный домен; null — все. */
+      domain: string | null
+      sort: KanbanSort
+      descending: boolean
     }
   }
 }

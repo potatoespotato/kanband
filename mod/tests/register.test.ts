@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { order, sections, step } from '../hooks/register'
+import { arrange, domainKeys, order, sections, step } from '../hooks/register'
 
 const BOARD = {
   board_id: 'b',
@@ -173,4 +173,76 @@ test('no board for cwd: /kanban explains', async ($, on) => {
     presentation: { isFullscreen: true, columns: 160 },
   })
   expect(answer.text).toContain('доска не найдена')
+})
+
+const MIXED = [
+  { id: 'm-10', domain: 'm', title: 'A', status: 'todo', blocked_by: [], note: '' },
+  { id: 'c-2', domain: 'c', title: 'B', status: 'todo', blocked_by: [], note: '' },
+  { id: 'm-9', domain: 'm', title: 'C', status: 'done', blocked_by: [], note: '' },
+  { id: 'z-1', domain: 'z', title: 'D', status: 'todo', blocked_by: [], note: '' },
+]
+const STAMPS = {
+  'm-10': { created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-05T00:00:00.000Z' },
+  'c-2': { created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-03T00:00:00.000Z' },
+  'm-9': { created_at: '2026-01-02T00:00:00.000Z', updated_at: '2026-01-02T00:00:00.000Z' },
+  'z-1': { created_at: '2026-01-04T00:00:00.000Z', updated_at: '2026-01-04T00:00:00.000Z' },
+}
+const ids = (rows: { id: string }[]) => rows.map(t => t.id)
+
+test('arrange sorts by natural id, by time with dump order on ties, and filters by domain', () => {
+  const how = { picked: null as string | null, key: 'id' as const, isDescending: false, stamps: STAMPS }
+  expect(ids(arrange(MIXED, how))).toEqual(['c-2', 'm-9', 'm-10', 'z-1'])
+  expect(ids(arrange(MIXED, { ...how, isDescending: true }))).toEqual(['z-1', 'm-10', 'm-9', 'c-2'])
+  // created: m-10 и c-2 равны — порядок дампа при обоих направлениях.
+  expect(ids(arrange(MIXED, { ...how, key: 'created' }))).toEqual(['m-10', 'c-2', 'm-9', 'z-1'])
+  expect(ids(arrange(MIXED, { ...how, key: 'created', isDescending: true }))).toEqual(['z-1', 'm-9', 'm-10', 'c-2'])
+  expect(ids(arrange(MIXED, { ...how, key: 'updated', isDescending: true }))).toEqual(['m-10', 'z-1', 'c-2', 'm-9'])
+  expect(ids(arrange(MIXED, { ...how, picked: 'm' }))).toEqual(['m-9', 'm-10'])
+  // Без times (старый демон) сортировка по времени — порядок дампа.
+  expect(ids(arrange(MIXED, { ...how, key: 'updated', stamps: {} }))).toEqual(ids(MIXED))
+})
+
+test('domain tabs follow domains[] order, then the rest alphabetically', () => {
+  expect(domainKeys(MIXED, ['z', 'x', 'm'])).toEqual(['z', 'm', 'c'])
+})
+
+test('domain tabs switch, sort buttons reorder the pane', async ($, on) => {
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('process.run', (_$, e) => ran(e.argv.includes('boards') ? JSON.stringify([BOARD]) : ''))
+  on('http.fetch', (_$, e) => {
+    if (e.url.endsWith('/board')) {
+      const dump = { meta: {}, domains: [{ key: 'm' }, { key: 'c' }], tasks: MIXED }
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ seq: 1, dump, times: STAMPS }) } }
+    }
+    return new Promise(() => {})
+  })
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'kanban', surface: 'terminal', component: 'Pane', requestId: 'kanban', props: PANE })
+  for (let i = 0; i < 200 && (await ui.find({ key: 'task:c-2' })) === undefined; i++) {}
+  const rowKeys = async () => (await ui.findAll({ type: 'Button' })).map(b => b.key).filter(k => k?.startsWith('task:'))
+
+  expect((await ui.find({ key: 'domain:m' }))?.text).toContain('m 2')
+  expect(await rowKeys()).toEqual(['task:c-2', 'task:m-10', 'task:z-1'])
+
+  // Переключение: второй домен заменяет первый, а не добавляется.
+  await ui.press({ key: 'domain:m' })
+  expect(await rowKeys()).toEqual(['task:m-10'])
+  expect((await ui.find({ key: 'filter:todo' }))?.text).toContain('todo 1')
+  await ui.press({ key: 'domain:z' })
+  expect(await rowKeys()).toEqual(['task:z-1'])
+  // Активный таб — Text inverse, не кнопка; снять фильтр — через all.
+  expect(await ui.find({ key: 'domain:z' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: ' z 1 ' })).toBeDefined()
+  await ui.press({ key: 'domain:all' })
+  expect(await rowKeys()).toEqual(['task:c-2', 'task:m-10', 'task:z-1'])
+
+  await ui.press({ key: 'sort:updated' })
+  expect(await rowKeys()).toEqual(['task:c-2', 'task:z-1', 'task:m-10'])
+  await ui.press({ key: 'sort:dir' })
+  expect(await rowKeys()).toEqual(['task:m-10', 'task:z-1', 'task:c-2'])
+
+  await ui.press({ key: 'domain:c' })
+  await ui.press({ key: 'domain:all' })
+  expect(await rowKeys()).toEqual(['task:m-10', 'task:z-1', 'task:c-2'])
 })
