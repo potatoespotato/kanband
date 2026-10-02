@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_norway = "0.9.42"
@@ -11,3 +12,6 @@ thiserror = "2.0.21"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[features]
+store = ["dep:rusqlite"]

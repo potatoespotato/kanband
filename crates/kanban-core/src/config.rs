@@ -54,6 +54,55 @@ pub struct BoardRules {
     pub on_diverge: OnDiverge,
     #[serde(default)]
     pub validators: Vec<Validator>,
+    #[serde(default)]
+    pub dump: DumpRules,
+}
+
+/// Форма дампа `tasks.json` (D2, D24).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DumpRules {
+    /// Порядок ключей карточки. Ключи вне списка идут следом, в порядке `fields`.
+    #[serde(default)]
+    pub key_order: Vec<String>,
+    #[serde(default)]
+    pub domains: DomainRules,
+}
+
+/// Как считать `domains[].counts`: «закрыто/всего» по значению поля `group_by`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainRules {
+    #[serde(default = "default_group_by")]
+    pub group_by: String,
+    /// Группы, которые идут первыми; остальные — по алфавиту, `empty_label` — последней.
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default = "default_empty_label")]
+    pub empty_label: String,
+    /// Путь хаба нового домена относительно `folder`, `{key}` — ключ домена.
+    /// Хаб ставится, только если файл существует.
+    #[serde(default)]
+    pub hub_pattern: Option<String>,
+}
+
+fn default_group_by() -> String {
+    "layer".to_owned()
+}
+
+fn default_empty_label() -> String {
+    "без слоя".to_owned()
+}
+
+impl Default for DomainRules {
+    fn default() -> Self {
+        Self {
+            group_by: default_group_by(),
+            order: Vec::new(),
+            empty_label: default_empty_label(),
+            hub_pattern: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

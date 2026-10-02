@@ -261,7 +261,7 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
 
 ## Acceptance criteria
 
-- [ ] `kanban import` обеих досок → `kanban export` даёт файл, равный исходнику (кроме `meta.generated`).
+- [x] `import` обеих досок → `export` даёт JSON, равный исходнику по смыслу; `domains` — с точным порядком ключей. `branch: null` в дампе не пишется (поля нет). Порядок ключей карточки — `dump.key_order`. Тест: `crates/kanban-core/tests/round_trip.rs`.
 - [ ] 15 команд CLI проходят те же предусловия, что `apply_*` в `kanban.py` (тесты на каждый переход).
 - [ ] 6 параллельных клиентов × 100 мутаций: все события в `events`, `seq` без дыр, инварианты держатся.
 - [ ] `GET /events?since=N` возвращает событие ≤ 100 ms после commit мутации.

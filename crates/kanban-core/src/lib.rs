@@ -1,7 +1,10 @@
 pub mod config;
 pub mod discover;
+pub mod dump;
 pub mod model;
 pub mod mutation;
+#[cfg(feature = "store")]
+pub mod store;
 pub mod transitions;
 pub mod validate;
 

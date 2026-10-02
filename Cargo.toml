@@ -8,7 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 kanban-core = { path = "crates/kanban-core" }
 
 [profile.release]
