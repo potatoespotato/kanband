@@ -238,16 +238,26 @@ async function take($: EngineInterface, command: string, id: string): Promise<vo
   }
 }
 
-async function start($: EngineInterface, bin: string, cwd: string): Promise<void> {
+// DEBUG(clear): временный трейс, убрать после диагностики.
+async function trace($: EngineInterface, text: string): Promise<void> {
+  $.ui.log(`kanban[${(await $.session.id()).slice(0, 8)}] ${text}`)
+}
+
+async function start($: EngineInterface, bin: string, cwd: string, from = 'session.start'): Promise<void> {
+  await trace($, `start(${from}) cwd=${cwd}`) // DEBUG(clear)
   try {
     const found = await discover($, bin, cwd)
     await update($, boards, () => found)
+    await trace($, `start(${from}) boards=${found.length} written`) // DEBUG(clear)
+    $.clock.after(1_000, async () => trace($, `start(${from}) +1s boards=${(await read($, boards)).length}`)) // DEBUG(clear)
     if (found.length === 0) {
       return
     }
     restart($)
-    await $.ui.open({ id: PANE, title: 'Kanban' })
+    const opened = await $.ui.open({ id: PANE, title: 'Kanban' })
+    await trace($, `start(${from}) ui.open ${JSON.stringify(opened)}`) // DEBUG(clear)
   } catch (err) {
+    await trace($, `start(${from}) error: ${message(err)}`) // DEBUG(clear)
     await update($, failure, () => message(err))
   }
 }
@@ -299,6 +309,20 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     void start($, bin, e.cwd)
     return started
+  })
+
+  // /clear начинает новую сессию без session.start: доску находим заново.
+  on('classic.SessionStart', { source: 'clear' }, async ($, e, next) => {
+    await trace($, `classic.SessionStart source=${e.source} session_id=${e.session_id.slice(0, 8)}`) // DEBUG(clear)
+    const result = await next(e)
+    void start($, bin, e.cwd, 'clear')
+    return result
+  })
+
+  // DEBUG(clear)
+  on('session.end', async ($, e, next) => {
+    await trace($, `session.end reason=${e.reason} boards=${(await read($, boards)).length}`)
+    return next(e)
   })
 
   on('command.run', { command: 'kanban' }, async $ => {

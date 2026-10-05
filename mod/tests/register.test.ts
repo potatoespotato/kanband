@@ -246,3 +246,28 @@ test('domain tabs switch, sort buttons reorder the pane', async ($, on) => {
   await ui.press({ key: 'domain:all' })
   expect(await rowKeys()).toEqual(['task:m-10', 'task:z-1', 'task:c-2'])
 })
+
+test('/clear finds the board again', async ($, on) => {
+  const runs: string[][] = []
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('classic.SessionStart', () => ({}))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('process.run', (_$, e) => {
+    runs.push([...e.argv])
+    return ran(e.argv.includes('boards') ? JSON.stringify([BOARD]) : '')
+  })
+  on('http.fetch', (_$, e) => {
+    if (e.url.endsWith('/board')) {
+      const text = JSON.stringify({ seq: 1, dump: { meta: {}, domains: [], tasks: TASKS } })
+      return { value: { status: 200, ok: true, headers: {}, text } }
+    }
+    return new Promise(() => {})
+  })
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  await $.classic.SessionStart({ source: 'clear', cwd: '/p' })
+  const ui = await $.ui.mount({ plugin: 'kanban', surface: 'terminal', component: 'Pane', requestId: 'kanban', props: PANE })
+  for (let i = 0; i < 200 && (await ui.find({ key: 'task:a-1' })) === undefined; i++) {}
+
+  expect(runs.filter(r => r.includes('boards'))).toHaveLength(2)
+  expect(await ui.find({ key: 'task:a-1' })).toBeDefined()
+})
