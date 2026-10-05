@@ -110,7 +110,7 @@ fn agent_flow_from_init_to_export() {
         std::fs::canonicalize(&proj).unwrap().join(".kanban")
     );
     let repos = format!(
-        "repos:\n  back: {{ path: {}, integration_branch: qa }}\n",
+        "repos:\n  back: {{ path: {}, integration_branch: qa, gates: [\"cargo test\"] }}\n",
         proj.display()
     );
     std::fs::write(&config, std::fs::read_to_string(&config).unwrap() + &repos).unwrap();
@@ -209,6 +209,14 @@ fn agent_flow_from_init_to_export() {
         w.socket.to_str(),
         "mod узнаёт сокет из CLI"
     );
+    let back = &boards[0]["repos"]["back"];
+    assert_eq!(back["integration_branch"], "qa");
+    assert_eq!(
+        back["gates"],
+        serde_json::json!(["cargo test"]),
+        "skills читают гейты из CLI"
+    );
+    assert_eq!(back["procedure"], serde_json::json!([]));
     let path = w.ok(&proj, &["export", "--commit"]);
     let dumped: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path.trim()).unwrap()).unwrap();

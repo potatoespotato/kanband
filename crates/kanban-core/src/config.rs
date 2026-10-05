@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 #[derive(Debug, thiserror::Error)]
@@ -105,12 +105,29 @@ impl Default for DomainRules {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// Репозиторий доски. Поля после `integration_branch` читают skills `/task` и
+/// `/merge-train` (D29): ядро их не исполняет.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
     pub path: PathBuf,
     /// Ветка, в которую вливает merge-train; `ready` с неё не принимается.
     pub integration_branch: String,
+    /// Shell-команды до `take`; ненулевой exit — стоп.
+    #[serde(default)]
+    pub preflight: Vec<String>,
+    /// Shell-команды в новом worktree до первой правки.
+    #[serde(default)]
+    pub setup: Vec<String>,
+    /// Гейты `/task` перед `ready`; `{domain}` — поле `domain` карточки.
+    #[serde(default)]
+    pub gates: Vec<String>,
+    /// Регресс-чек `/merge-train` после очереди репозитория.
+    #[serde(default)]
+    pub regression: Vec<String>,
+    /// Файлы проектной процедуры относительно `path`, BLOCKING для обоих skills.
+    #[serde(default)]
+    pub procedure: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -357,6 +374,55 @@ on_diverge:
             "board_id: b\nfolder: /p\nstorage: /s.db\nrepos:\n  back: { path: /p, integration_branch: qa }\n",
         );
         assert_eq!(config.rules.integration_branch(None).unwrap(), "qa");
+    }
+
+    #[test]
+    fn repo_skill_keys_default_to_empty() {
+        let back = &load(META).rules.repos["back"];
+        assert!(back.preflight.is_empty() && back.setup.is_empty() && back.gates.is_empty());
+        assert!(back.regression.is_empty() && back.procedure.is_empty());
+    }
+
+    #[test]
+    fn reads_repo_skill_keys() {
+        let config = load(
+            r#"
+board_id: b
+folder: /p
+storage: /s.db
+repos:
+  back:
+    path: ~/back
+    integration_branch: qa
+    preflight: ["git -C ../django rev-parse HEAD"]
+    setup: ["uv sync"]
+    gates: ["just parity test tests/parity/{domain}", "just lint"]
+    regression: ["just parity test"]
+    procedure: [.claude/kanban-procedure.md]
+"#,
+        );
+        let back = &config.rules.repos["back"];
+        assert_eq!(back.path, Path::new("/home/u/back"));
+        assert_eq!(back.preflight, ["git -C ../django rev-parse HEAD"]);
+        assert_eq!(back.setup, ["uv sync"]);
+        assert_eq!(
+            back.gates,
+            ["just parity test tests/parity/{domain}", "just lint"]
+        );
+        assert_eq!(back.regression, ["just parity test"]);
+        assert_eq!(back.procedure, [Path::new(".claude/kanban-procedure.md")]);
+    }
+
+    #[test]
+    fn rejects_unknown_repo_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".kanban");
+        std::fs::write(
+            &path,
+            "board_id: b\nfolder: /p\nstorage: /s.db\nrepos:\n  back: { path: /p, integration_branch: qa, gate: [x] }\n",
+        )
+        .unwrap();
+        assert!(BoardConfig::load(&path, None).is_err());
     }
 
     #[test]

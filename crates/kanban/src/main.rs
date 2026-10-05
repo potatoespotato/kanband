@@ -115,7 +115,7 @@ enum Cmd {
     },
     /// Доски, найденные для cwd.
     Boards {
-        /// JSON: board_id, title, config, socket — для mod.
+        /// JSON: board_id, title, config, socket — для mod; repos — для skills /task, /merge-train.
         #[arg(long)]
         json: bool,
     },
@@ -392,6 +392,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         "folder": f.config.folder,
                         "config": f.source,
                         "socket": ctx.client.socket(),
+                        "repos": f.config.rules.repos,
                     })
                 })
                 .collect();

@@ -89,6 +89,22 @@ storage: ~/.local/share/kanban/repka.db
 
 Копия `.kanban` в другой папке: `realpath(folder) != realpath(dirname(.kanban))` → игнор.
 
+Репозитории доски — `repos:` (OQ11). Ядро читает только `path` и `integration_branch`.
+Остальные ключи необязательные: их исполняют skills `/task` и `/merge-train`, CLI отдаёт
+их в `kanban boards --json`.
+
+```yaml
+repos:
+  back:
+    path: ~/gitlab-biocad/repka-back-fastapi
+    integration_branch: qa
+    preflight: ["…"]        # /task до take; ненулевой exit — стоп
+    setup: ["…"]            # /task в новом worktree до первой правки
+    gates: ["just parity test tests/parity/{domain}", "just lint"]   # /task перед ready
+    regression: ["just parity test", "just lint"]                    # /merge-train после очереди
+    procedure: [.claude/kanban-procedure.md]   # проектные шаги, BLOCKING для обоих skills
+```
+
 ## Архитектура
 
 ```
@@ -309,9 +325,11 @@ Options:
 Decision: GPUI (D30), см. OQ12.
 
 **OQ11. Единые `/task` и `/merge-train`.** Decision: D28, D29.
-- Поведение под проект: `.kanban` задаёт правила доски по умолчанию (репозитории,
-  интеграционные ветки, команды тестов), карточка их уточняет для своей задачи.
- : при конфликте побеждает карточка.
+- Поведение под проект: `.kanban` задаёт правила доски по умолчанию (`repos.<repo>`:
+  `preflight`, `setup`, `gates`, `regression`, `procedure`), карточка их уточняет для
+  своей задачи: при конфликте побеждает карточка.
+- Шаги, которые не сводятся к списку команд (пауза генератов, перегенерация артефактов,
+  журнал прогонов), — в markdown-файлах `procedure` репозитория. Валидатор их не проверяет.
 - ⚠️ `repka-back-fastapi/.claude/commands/task.md` и `merge-train.md` носят те же имена,
   что и глобальные skills. Их нужно удалить при миграции, иначе в проекте будет два `/task`.
 
