@@ -3,7 +3,9 @@
 //! 1. Корень проекта: из worktree — main-checkout через `git rev-parse --git-common-dir`.
 //! 2. `.kanban` в корне и ниже на `discovery.depth` уровней, кроме `discovery.skip`.
 //! 3. `.kanban`, у которого `folder` не совпадает с его папкой, — копия: пропуск.
-//! 4. Ни одного `.kanban` — доски глобального конфига, чей `folder` содержит корень.
+//! 4. `discovery.include` глобального конфига: доска, чей `folder` или `repos.*.path`
+//!    содержит корень. Так мета-доска видна из checkout-ов своих репозиториев.
+//! 5. Ни одной доски — доски глобального конфига, чей `folder` содержит корень.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,6 +62,9 @@ pub fn discover(cwd: &Path, env: &Env<'_>) -> Result<Discovered, ConfigError> {
             Err(e) => found.skipped.push((path, e.to_string())),
         }
     }
+    for path in &global.discovery.include {
+        include(&mut found, path, &root, env.home);
+    }
     if found.boards.is_empty() {
         let source = env.global_config.map(Path::to_owned).unwrap_or_default();
         found.boards = global
@@ -73,6 +78,37 @@ pub fn discover(cwd: &Path, env: &Env<'_>) -> Result<Discovered, ConfigError> {
             .collect();
     }
     Ok(found)
+}
+
+/// Доска из `discovery.include`, если корень лежит в её `folder` или в одном из `repos`.
+fn include(found: &mut Discovered, path: &Path, root: &Path, home: Option<&Path>) {
+    if !path.is_file() {
+        found
+            .skipped
+            .push((path.to_owned(), "include: файла нет".into()));
+        return;
+    }
+    let config = match BoardConfig::load(path, home) {
+        Ok(config) => config,
+        Err(e) => return found.skipped.push((path.to_owned(), e.to_string())),
+    };
+    if let Some(reason) = owner_mismatch(&config, path) {
+        return found.skipped.push((path.to_owned(), reason));
+    }
+    let root = canonical(root);
+    let covers = std::iter::once(&config.folder)
+        .chain(config.rules.repos.values().map(|r| &r.path))
+        .any(|dir| root.starts_with(canonical(dir)));
+    let known = found
+        .boards
+        .iter()
+        .any(|f| f.config.board_id == config.board_id);
+    if covers && !known {
+        found.boards.push(Found {
+            config,
+            source: path.to_owned(),
+        });
+    }
 }
 
 /// Корень проекта для cwd. Вне git — сам cwd.
@@ -270,5 +306,84 @@ mod tests {
             global_config: Some(&global),
         };
         assert_eq!(ids(&discover(&project, &env).unwrap()), ["g"]);
+    }
+
+    fn write_meta(meta: &Path, folder: &Path, front: &Path) {
+        std::fs::create_dir_all(meta).unwrap();
+        let text = format!(
+            "board_id: meta\nfolder: {}\nstorage: /tmp/k.db\nrepos:\n  front: {{ path: {}, integration_branch: main }}\n",
+            folder.display(),
+            front.display()
+        );
+        std::fs::write(meta.join(FILE_NAME), text).unwrap();
+    }
+
+    fn include_env(tmp: &Path, include: &[&Path]) -> std::path::PathBuf {
+        let global = tmp.join("config.yaml");
+        let list: Vec<String> = include.iter().map(|p| p.display().to_string()).collect();
+        let text = format!("discovery:\n  include: [{}]\n", list.join(", "));
+        std::fs::write(&global, text).unwrap();
+        global
+    }
+
+    #[test]
+    fn include_board_is_visible_from_its_repo_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (meta, front, back) = (
+            tmp.path().join("meta"),
+            tmp.path().join("front"),
+            tmp.path().join("back"),
+        );
+        write_meta(&meta, &meta, &front);
+        write_board(&back, "back", &back);
+        std::fs::create_dir_all(front.join("src")).unwrap();
+        let global = include_env(tmp.path(), &[&meta.join(FILE_NAME)]);
+        let env = Env {
+            home: None,
+            global_config: Some(&global),
+        };
+        assert_eq!(ids(&discover(&front.join("src"), &env).unwrap()), ["meta"]);
+        assert_eq!(ids(&discover(&meta, &env).unwrap()), ["meta"]);
+        assert_eq!(ids(&discover(&back, &env).unwrap()), ["back"]);
+    }
+
+    #[test]
+    fn include_board_joins_boards_found_by_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (meta, front) = (tmp.path().join("meta"), tmp.path().join("front"));
+        write_meta(&meta, &meta, &front);
+        write_board(&front, "front", &front);
+        let global = include_env(tmp.path(), &[&meta.join(FILE_NAME)]);
+        let env = Env {
+            home: None,
+            global_config: Some(&global),
+        };
+        let found = discover(&front, &env).unwrap();
+        assert_eq!(ids(&found), ["front", "meta"]);
+        assert!(found.skipped.is_empty());
+    }
+
+    #[test]
+    fn include_skips_missing_file_and_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (meta, front, copy) = (
+            tmp.path().join("meta"),
+            tmp.path().join("front"),
+            tmp.path().join("copy"),
+        );
+        write_meta(&copy, &meta, &front);
+        std::fs::create_dir_all(&front).unwrap();
+        let missing = tmp.path().join("nowhere/.kanban");
+        let global = include_env(tmp.path(), &[&missing, &copy.join(FILE_NAME)]);
+        let env = Env {
+            home: None,
+            global_config: Some(&global),
+        };
+        let found = discover(&front, &env).unwrap();
+        assert!(found.boards.is_empty());
+        let reasons: Vec<&str> = found.skipped.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(reasons.len(), 2);
+        assert!(reasons[0].starts_with("include: файла нет"));
+        assert!(reasons[1].starts_with("копия"));
     }
 }

@@ -272,6 +272,75 @@ fn several_boards_need_explicit_choice() {
     assert!(w.ok(&meta, &["--board", "front", "list"]).contains("c-1"));
 }
 
+/// D31: мета-доска из `discovery.include` видна из checkout-ов своих `repos`, `ready` проходит.
+#[test]
+fn include_board_takes_ready_from_repo_outside_folder() {
+    let w = World::new();
+    let meta = w.dir.path().join("meta");
+    let (front, back) = (w.dir.path().join("front"), w.dir.path().join("back"));
+    for repo in [&front, &back] {
+        std::fs::create_dir_all(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+    std::fs::create_dir_all(&meta).unwrap();
+    let text = format!(
+        "board_id: meta\nfolder: {}\nstorage: {}\nrepos:\n  front: {{ path: {}, integration_branch: main }}\n  back: {{ path: {}, integration_branch: main }}\nfields:\n  repo: {{ required: true, editable: false, choices: [front, back] }}\n",
+        meta.display(),
+        w.dir.path().join("k.db").display(),
+        front.display(),
+        back.display()
+    );
+    std::fs::write(meta.join(".kanban"), text).unwrap();
+    let config_dir = w.home().join(".config/kanban");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.yaml"),
+        format!(
+            "discovery:\n  include: [{}]\n",
+            meta.join(".kanban").display()
+        ),
+    )
+    .unwrap();
+    let fixture = w.dir.path().join("fixture.json");
+    std::fs::write(
+        &fixture,
+        FIXTURE.replace(
+            "\"domain\": \"c\",",
+            "\"domain\": \"c\", \"repo\": \"front\",",
+        ),
+    )
+    .unwrap();
+    w.ok(&meta, &["import", fixture.to_str().unwrap()]);
+
+    let wt = front.join(".claude/worktrees/c1");
+    git(
+        &front,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/c1",
+            wt.to_str().unwrap(),
+        ],
+    );
+    w.ok(&wt, &["take", "c-1"]);
+    w.ok(&wt, &["acceptance-add", "c-1", "--text", "works"]);
+    w.ok(
+        &wt,
+        &["acceptance-met", "c-1", "--index", "1", "--check", "cmd"],
+    );
+    git(&back, &["checkout", "-q", "-b", "feat/c1"]);
+    let foreign = w.kanban(&back, &["ready", "c-1"]);
+    assert!(
+        String::from_utf8_lossy(&foreign.stderr).contains("чужой checkout"),
+        "{}",
+        String::from_utf8_lossy(&foreign.stderr)
+    );
+    assert_eq!(w.ok(&wt, &["ready", "c-1"]).trim(), "ready c-1 (feat/c1)");
+}
+
 /// D25: CLI сам поднимает демон, если сокет молчит. Нужен собранный `kanband` рядом с `kanban`.
 #[test]
 fn cli_starts_daemon_on_demand() {
