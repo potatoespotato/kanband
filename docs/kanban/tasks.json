@@ -8,9 +8,9 @@
       "key": "cli",
       "title": "cli",
       "counts": {
-        "cli": "1/1"
+        "cli": "1/2"
       },
-      "gaps": 0,
+      "gaps": 1,
       "key_gap": "",
       "hub": null
     },
@@ -18,9 +18,9 @@
       "key": "core",
       "title": "core",
       "counts": {
-        "core": "2/2"
+        "core": "3/4"
       },
-      "gaps": 0,
+      "gaps": 1,
       "key_gap": "",
       "hub": null
     },
@@ -48,9 +48,9 @@
       "key": "migr",
       "title": "migr",
       "counts": {
-        "migration": "0/4"
+        "migration": "4/5"
       },
-      "gaps": 4,
+      "gaps": 1,
       "key_gap": "",
       "hub": null
     },
@@ -68,9 +68,9 @@
       "key": "skills",
       "title": "skills",
       "counts": {
-        "skills": "0/1"
+        "skills": "1/1"
       },
-      "gaps": 1,
+      "gaps": 0,
       "key_gap": "",
       "hub": null
     }
@@ -147,49 +147,194 @@
       "domain": "skills",
       "layer": "skills",
       "title": "Единые skills /task и /merge-train в skills/, симлинки в ~/.claude/skills (D28, D29)",
-      "status": "todo",
+      "status": "done",
       "blocked_by": [],
       "severity": "HIGH",
       "note": "Поведение проекта — из .kanban и карточки. /merge-train заканчивается kanban validate → исправление или карточка → kanban export --commit (D27).",
-      "acceptance": []
+      "acceptance": [
+        {
+          "text": ".kanban принимает у repo ключи preflight, setup, gates, regression, procedure (необязательные); конфиг без них разбирается как раньше; неизвестный ключ в repo — ошибка",
+          "check": "crates/kanban-core/src/config.rs::tests::{repo_skill_keys_default_to_empty,reads_repo_skill_keys,rejects_unknown_repo_keys}",
+          "state": "met"
+        },
+        {
+          "text": "kanban boards --json отдаёт repos с этими полями и path с раскрытым ~",
+          "check": "crates/kanban/tests/cli.rs::agent_flow_from_init_to_export (repos.back.gates) + config.rs::tests::reads_repo_skill_keys (~ → /home/u)",
+          "state": "met"
+        },
+        {
+          "text": "skills/task/SKILL.md: take → worktree от integration_branch → setup → критерии → gates → ready только через kanban CLI; доска по cwd, repo по полю карточки; без qa/parity/pnpm в тексте",
+          "check": "skills/task/SKILL.md:63-225; grep -niwE 'qa|parity|pnpm|npm|just' skills/task/SKILL.md → пусто",
+          "state": "met"
+        },
+        {
+          "text": "/task отказывает с отчётом: нет карточки, не todo, блокеры, отказ take, провал preflight, нет gates, красный гейт; красный гейт не даёт ready",
+          "check": "skills/task/SKILL.md:63-90 (§0 отказы), :194-205 (§5 красный гейт → нет ready), :208-212 (предусловие ready)",
+          "state": "met"
+        },
+        {
+          "text": "Режим пары pair: <back-id>: обе карточки или ни одна; бэк не зелёный — ни одна половина не в to_merge; первая строка pair: в note сохраняется",
+          "check": "skills/task/SKILL.md:33-61 (Режим пары)",
+          "state": "met"
+        },
+        {
+          "text": "skills/merge-train/SKILL.md: очередь → rebase → вердикт по диффу против acceptance → merge → done → уборка → regression один раз на repo; бэк пары первым",
+          "check": "skills/merge-train/SKILL.md:51-160 (§1 очередь, пары back→front; §2.2 rebase; §2.3 вердикт; §2.4–2.6), :204-220 (§4 regression)",
+          "state": "met"
+        },
+        {
+          "text": "/merge-train при любом исходе, включая пустую очередь, кончается: kanban validate → исправление или карточка → kanban export --commit (D27, D2)",
+          "check": "skills/merge-train/SKILL.md:229-250 (§6 validate → исход → export --commit, при любом исходе; §1 пустая очередь → §6)",
+          "state": "met"
+        },
+        {
+          "text": ".kanban репо kanban задаёт gates (cargo test --workspace, cargo clippy); спека описывает новые ключи",
+          "check": ".kanban repos.kanban.gates; docs/specs/kanban-app.md:92-106, OQ11",
+          "state": "met"
+        }
+      ]
     },
     {
       "id": "migr-1",
       "domain": "migr",
       "layer": "migration",
       "title": "Решить судьбу карточек in_progress на доске бэка перед переключением",
-      "status": "todo",
+      "status": "done",
       "blocked_by": [],
       "severity": null,
-      "note": "На доске repka-back-fastapi 3 карточки in_progress: дождаться завершения или импортировать как есть.",
-      "acceptance": []
+      "note": "На доске repka-back-fastapi 3 карточки in_progress: дождаться завершения или импортировать как есть. | Решение 2026-10-05: импортировать как есть, in_progress сохраняется (update-5, core-82, tasks-123). core-82: worktree core-82-error-body-parity, в ветке только take-коммит.",
+      "acceptance": [
+        {
+          "text": "Судьба трёх in_progress карточек доски бэка решена и записана в note",
+          "check": "kanban show migr-1 (note: решение 2026-10-05)",
+          "state": "met"
+        }
+      ]
     },
     {
       "id": "migr-2",
       "domain": "migr",
       "layer": "migration",
       "title": "Доска repka-back-fastapi: .kanban, import, удалить scripts/kanban.py и project-команды task/merge-train, правка pre-commit/justfile",
-      "status": "todo",
-      "blocked_by": [
-        "skills-1",
-        "migr-1"
-      ],
+      "status": "done",
+      "blocked_by": [],
       "severity": null,
       "note": "Потребители: docs_status.py (validate_kanban), .pre-commit-config.yaml:150, justfile:900, docs/kanban/README.md.",
-      "acceptance": []
+      "acceptance": [
+        {
+          "text": "Доска repka-back в ~/.local/share/kanban/repka.db содержит все 910 карточек tasks.json; export совпадает с исходником, кроме ключей branch:null и порядка domains[].counts; kanban validate — 0 ошибок",
+          "check": "cd ~/gitlab-biocad/repka-back-fastapi && kanban list | tail -1 (910) && kanban validate (0 ошибок); roundtrip import→export в scratchpad rt1: 206× branch:null, порядок counts",
+          "state": "met"
+        },
+        {
+          "text": ".kanban бэка объявляет fields (layer, kind, severity, django_ref, fastapi_ref, priority), on_diverge и repos.back (preflight ai-qa, gates, regression, procedure); файл в .gitignore",
+          "check": "~/gitlab-biocad/repka-back-fastapi/.kanban; ~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban/.gitignore:145; kanban boards --json → repos.back",
+          "state": "met"
+        },
+        {
+          "text": "scripts/kanban.py, tests/unit/scripts/test_kanban_*.py, .claude/commands/{task,merge-train}.md и docs/kanban/index.html удалены",
+          "check": "cd ~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban && git status --short (D: 6 файлов)",
+          "state": "met"
+        },
+        {
+          "text": "docs_status.py без kanban-валидации; хук docs-status-regen и just docs-status вызывают kanban validate",
+          "check": "~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban/scripts/docs_status_hook.sh; ~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban/justfile:899; just docs-status --check → rc=0",
+          "state": "met"
+        },
+        {
+          "text": "Проверка fastapi_ref/django_ref по файлам — валидатор доски (validators: в .kanban)",
+          "check": "~/gitlab-biocad/repka-back-fastapi/scripts/check_kanban_refs.py + tests/unit/scripts/test_check_kanban_refs.py (9 passed); .kanban validators:; kanban edit core-54 --field fastapi_ref=src/nope.py → отказ",
+          "state": "met"
+        },
+        {
+          "text": "Проектные шаги старых task/merge-train — в .claude/kanban-procedure.md",
+          "check": "~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban/.claude/kanban-procedure.md",
+          "state": "met"
+        },
+        {
+          "text": "README доски и правила (.claude/CLAUDE.md, .claude/rules, docs/rules) ссылаются на CLI kanban и skills task/merge-train; scripts/kanban.py упоминают только датированные журналы",
+          "check": "cd ~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban && grep -rn kanban.py --exclude-dir=.venv . → только docs/parity-runs.md и docs/audits/security-scan-false-positives.md",
+          "state": "met"
+        },
+        {
+          "text": "Симлинки ~/.claude/skills/task и ~/.claude/skills/merge-train указывают на skills/ этого репозитория",
+          "check": "/bin/ls -la ~/.claude/skills | grep -E ' (task|merge-train) '",
+          "state": "met"
+        },
+        {
+          "text": "just lint и just test-unit в ветке бэка зелёные",
+          "check": "cd ~/gitlab-biocad/repka-back-fastapi/.claude/worktrees/migr-2-kanban && just lint && just test-unit → rc=0, 5265 passed (taskd 85acdaa1)",
+          "state": "met"
+        }
+      ]
     },
     {
       "id": "migr-3",
       "domain": "migr",
       "layer": "migration",
       "title": "Мета-доска repka: .kanban, import, удалить /rtask, /rmerge-train, scripts/kanban.py",
-      "status": "todo",
-      "blocked_by": [
-        "skills-1"
-      ],
+      "status": "done",
+      "blocked_by": [],
+      "branch": "feat/migr-3-meta-board",
       "severity": null,
       "note": "Логика двух репозиториев (repos.json, pair:) — в .kanban и /task.",
-      "acceptance": []
+      "acceptance": [
+        {
+          "text": "Из worktree repka-front kanban boards --json находит мета-доску repka; из worktree repka-back-fastapi — обе доски (repka-back и repka)",
+          "check": "crates/kanban-core/src/discover.rs::tests::include_board_is_visible_from_its_repo_checkout; живьём (бинарь ветки): repka-front worktree → [repka], repka-back-fastapi → [repka-back, repka]",
+          "state": "met"
+        },
+        {
+          "text": "discovery.include глобального конфига: несуществующий путь или копия (folder не совпадает) → запись в skipped, не ошибка; include-доска, чьи folder и repos.*.path не содержат корень, в выдачу не попадает; тесты в discover.rs",
+          "check": "crates/kanban-core/src/discover.rs::tests::include_skips_missing_file_and_copy, include_board_joins_boards_found_by_walk",
+          "state": "met"
+        },
+        {
+          "text": "kanban ready карточки front мета-доски из front-worktree проходит; из чужого checkout — отказ",
+          "check": "crates/kanban/tests/cli.rs::include_board_takes_ready_from_repo_outside_folder",
+          "state": "met"
+        },
+        {
+          "text": "~/gitlab-biocad/repka/.kanban: storage repka.db, export docs/kanban/tasks.json, repos.front/back (integration_branch из repos.json, preflight/setup/gates/regression/procedure), fields repo (required, editable false, choices front/back), layer, kind, severity, back_ref, front_ref, on_diverge; .kanban в .gitignore мета-репо",
+          "check": "~/gitlab-biocad/repka/.kanban; ~/gitlab-biocad/repka/.claude/worktrees/migr-3-meta-board/.gitignore (ветка feat/migr-3-meta-board 024e116)",
+          "state": "met"
+        },
+        {
+          "text": "После import мета-доска содержит все 93 карточки; export совпадает с исходником, кроме branch:null и порядка counts; kanban validate — 0 ошибок; доска repka-back в той же БД — 910 карточек без изменений",
+          "check": "cd ~/gitlab-biocad/repka && kanban list | tail -1 (93) && kanban validate (0 ошибок); roundtrip export vs исходник равен после нормализации branch:null (49) и порядка counts; repka-back — 910",
+          "state": "met"
+        },
+        {
+          "text": "Мутация с back_ref/front_ref вида одиночного пути на несуществующий файл отклоняется валидатором доски",
+          "check": "cd ~/gitlab-biocad/repka && kanban edit admin-93 --field front_ref=src/nope.ts → rc=1 «front_ref файл не найден в repka-front», карточка без изменений",
+          "state": "met"
+        },
+        {
+          "text": "repka-front/.claude/kanban-procedure.md содержит фронтовые шаги rtask/rmerge-train (setup pnpm, husky, ловушка tailwind, запрет браузера, конфликты локалей, baseline регресса)",
+          "check": "~/gitlab-biocad/repka-front/.claude/worktrees/migr-3-meta-board/.claude/kanban-procedure.md (ветка feat/migr-3-meta-board 192bf637a)",
+          "state": "met"
+        },
+        {
+          "text": "Удалены repka/scripts/kanban.py, kanban_validate.py, docs/kanban/index.html, docs/kanban/repos.json, ~/.claude/skills/rtask, ~/.claude/skills/rmerge-train",
+          "check": "repka main 024e116 (git show --stat); ~/.claude/skills/{rtask,rmerge-train} перенесены в scratchpad сессии (хук запрещает рекурсивное удаление)",
+          "state": "met"
+        },
+        {
+          "text": "grep rtask|rmerge|kanban.py|repos.json по repka (кроме tasks.json) пуст; CLAUDE.md и README мета-репо ссылаются на CLI kanban и skills task/merge-train",
+          "check": "cd ~/gitlab-biocad/repka/.claude/worktrees/migr-3-meta-board && grep -rn 'rtask\\|rmerge\\|kanban\\.py\\|repos\\.json' . --exclude-dir=.git --exclude=tasks.json → пусто; CLAUDE.md:15, docs/kanban/README.md:16",
+          "state": "met"
+        },
+        {
+          "text": "docs/specs/kanban-app.md: решение про discovery.include, таблица миграции отражает сделанное",
+          "check": "docs/specs/kanban-app.md:46 (D31), :222-229 (миграция)",
+          "state": "met"
+        },
+        {
+          "text": "cargo test --workspace и cargo clippy --workspace --all-targets -- -D warnings зелёные",
+          "check": "cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings → rc=0 (taskd 9257f16c)",
+          "state": "met"
+        }
+      ]
     },
     {
       "id": "migr-4",
@@ -199,7 +344,7 @@
       "status": "todo",
       "blocked_by": [],
       "severity": null,
-      "note": "Конфликт имён: в shell alias kanban → python ~/code/kanban-tui/tui.py. Решить до установки.",
+      "note": "Alias старого TUI переименован в kanban-tui (~/.zshrc:165), имя kanban свободно. | После установки бинаря с D31 (migr-3): вернуть ~/.config/kanban/config.yaml с discovery.include: [~/gitlab-biocad/repka/.kanban] (копия: /tmp/claude-1000/-home-potato-code-kanban/9f079813-f5be-4e7a-803b-39332dae6c8a/scratchpad/global-config.yaml). Старый бинарь на этом конфиге падает (deny_unknown_fields).",
       "acceptance": []
     },
     {
@@ -211,6 +356,50 @@
       "blocked_by": [],
       "severity": null,
       "note": "GPUI pre-1.0, Linux X11/Wayland, компоненты gpui-kit (longbridge). Read-only клиент демона.",
+      "acceptance": []
+    },
+    {
+      "id": "core-3",
+      "domain": "core",
+      "layer": "core",
+      "title": "Поиск доски из worktree репозитория вне folder доски: ready многорепной доски недоступен",
+      "status": "done",
+      "blocked_by": [],
+      "severity": "HIGH",
+      "note": "crates/kanban-core/src/discover.rs:35-71: корень — main-checkout cwd, .kanban ищется в нём и ниже, глобальный конфиг — только если folder содержит корень. Мета-доска repka (folder ~/gitlab-biocad/repka, repos repka-front/repka-back-fastapi вне folder): из их worktree доска не найдётся, а ready (crates/kanban/src/main.rs:516-543) требует cwd = checkout репозитория карточки. Вывод из чтения кода, не прогон. Касается migr-3 и режима пары /task. Найдено в skills-1. | Взято в scope migr-3 (решение 2026-10-05, вариант A: discovery.include в глобальном конфиге). | merge-train: сделано в migr-3 (feat/migr-3-meta-board, D31).",
+      "acceptance": []
+    },
+    {
+      "id": "core-4",
+      "domain": "core",
+      "layer": "core",
+      "title": "done закрывает todo/in_progress карточку с открытыми пунктами acceptance",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": "MEDIUM",
+      "note": "crates/kanban-core/src/store/ops.rs:486-495: done отказывает только закрытой карточке, статус и acceptance не проверяет. Тест crates/kanban-core/tests/ops.rs:230-244 закрывает in_progress — так задумано или нет, не записано. Перенесено как есть из repka-back-fastapi/scripts/kanban.py:267-275 (apply_done). Пример: migr-1 — done (event 25) при open-пункте (event 23), met поставлен после (event 26). Решить: требовать to_merge (или все acceptance в met) для done, или записать в спеке, что done — ручной выход и acceptance не проверяет. Найдено в ревью skills-1.",
+      "acceptance": []
+    },
+    {
+      "id": "cli-2",
+      "domain": "cli",
+      "layer": "cli",
+      "title": "kanban meta --help: в описании «--set …» без подкоманды edit",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": "LOW",
+      "note": "crates/kanban/src/main.rs: описание команды meta — «Ключи meta: --set note=…», а флаг живёт у meta edit; kanban meta --set → unexpected argument. Найдено в migr-3.",
+      "acceptance": []
+    },
+    {
+      "id": "migr-5",
+      "domain": "migr",
+      "layer": "migration",
+      "title": "Влить repka-front feat/migr-3-meta-board (процедура мета-доски) в feat/front-admin",
+      "status": "done",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Коммит 192bf637a, worktree ~/gitlab-biocad/repka-front/.claude/worktrees/migr-3-meta-board. До мержа /task по front-карточке мета-доски не найдёт procedure. Найдено в migr-3. | Влито: repka-front 387e97025 (feat/front-admin), ветка и worktree убраны.",
       "acceptance": []
     }
   ]
