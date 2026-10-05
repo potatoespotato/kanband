@@ -44,6 +44,8 @@ declare module 'claude-code' {
       domain: string | null
       sort: KanbanSort
       descending: boolean
+      /** Доски в этой сессии уже искали; /clear сбрасывает. */
+      searched: boolean
     }
   }
 }

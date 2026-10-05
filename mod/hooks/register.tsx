@@ -24,6 +24,8 @@ const domainOrder = atom({ plugin: 'kanban', key: 'domainOrder' } as const, [] a
 const domain = atom({ plugin: 'kanban', key: 'domain' } as const, null as string | null)
 const sort = atom({ plugin: 'kanban', key: 'sort' } as const, 'id' as KanbanSort)
 const descending = atom({ plugin: 'kanban', key: 'descending' } as const, false)
+// /clear сбрасывает state вместе с этим флагом: так доски ищутся заново (ensureBoards).
+const searched = atom({ plugin: 'kanban', key: 'searched' } as const, false)
 
 export const SORTS: readonly { value: KanbanSort; label: string }[] = [
   { value: 'id', label: 'id' },
@@ -52,6 +54,8 @@ function look(status: string): Look {
 let generation = 0
 // id строки под focus ring панели: от него считают j/k. Пишут move() и ui.focus (только строки задач).
 let cursor: string | null = null
+// Идущий поиск досок: render и /kanban, пришедшие во время него, ждут его же.
+let searching: Promise<void> | undefined
 
 export function visible(rows: KanbanTask[], status: string): KanbanTask[] {
   return status === 'all' ? rows : rows.filter(t => t.status === status)
@@ -238,28 +242,27 @@ async function take($: EngineInterface, command: string, id: string): Promise<vo
   }
 }
 
-// DEBUG(clear): временный трейс, убрать после диагностики.
-async function trace($: EngineInterface, text: string): Promise<void> {
-  $.ui.log(`kanban[${(await $.session.id()).slice(0, 8)}] ${text}`)
-}
-
-async function start($: EngineInterface, bin: string, cwd: string, from = 'session.start'): Promise<void> {
-  await trace($, `start(${from}) cwd=${cwd}`) // DEBUG(clear)
-  try {
-    const found = await discover($, bin, cwd)
-    await update($, boards, () => found)
-    await trace($, `start(${from}) boards=${found.length} written`) // DEBUG(clear)
-    $.clock.after(1_000, async () => trace($, `start(${from}) +1s boards=${(await read($, boards)).length}`)) // DEBUG(clear)
-    if (found.length === 0) {
+/**
+ * Ищет доски один раз за сессию: из session.start, а после /clear — при первом /kanban.
+ * После /clear session.start не приходит, а classic.SessionStart до хуков user-плагинов не доходит.
+ */
+function ensureBoards($: EngineInterface, bin: string, cwd?: string): Promise<void> {
+  searching ??= (async () => {
+    if (await read($, searched)) {
       return
     }
-    restart($)
-    const opened = await $.ui.open({ id: PANE, title: 'Kanban' })
-    await trace($, `start(${from}) ui.open ${JSON.stringify(opened)}`) // DEBUG(clear)
-  } catch (err) {
-    await trace($, `start(${from}) error: ${message(err)}`) // DEBUG(clear)
-    await update($, failure, () => message(err))
-  }
+    await update($, searched, () => true)
+    try {
+      const found = await discover($, bin, cwd ?? (await $.session.cwd()))
+      await update($, boards, () => found)
+      restart($)
+    } catch (err) {
+      await update($, failure, () => message(err))
+    }
+  })().finally(() => {
+    searching = undefined
+  })
+  return searching
 }
 
 async function choose($: EngineInterface, index: number): Promise<void> {
@@ -307,25 +310,17 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'kanban', description: 'Открыть доску kanban в сайдбаре' })
     const started = await next(e)
-    void start($, bin, e.cwd)
+    void (async () => {
+      await ensureBoards($, bin, e.cwd)
+      if ((await read($, boards)).length > 0) {
+        await $.ui.open({ id: PANE, title: 'Kanban' })
+      }
+    })().catch(err => update($, failure, () => message(err)))
     return started
   })
 
-  // /clear начинает новую сессию без session.start: доску находим заново.
-  on('classic.SessionStart', { source: 'clear' }, async ($, e, next) => {
-    await trace($, `classic.SessionStart source=${e.source} session_id=${e.session_id.slice(0, 8)}`) // DEBUG(clear)
-    const result = await next(e)
-    void start($, bin, e.cwd, 'clear')
-    return result
-  })
-
-  // DEBUG(clear)
-  on('session.end', async ($, e, next) => {
-    await trace($, `session.end reason=${e.reason} boards=${(await read($, boards)).length}`)
-    return next(e)
-  })
-
   on('command.run', { command: 'kanban' }, async $ => {
+    await ensureBoards($, bin)
     const found = await read($, boards)
     if (found.length === 0) {
       return { text: 'Для этой папки доска не найдена: нет .kanban в корне проекта (kanban init).' }

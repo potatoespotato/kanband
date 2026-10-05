@@ -247,11 +247,9 @@ test('domain tabs switch, sort buttons reorder the pane', async ($, on) => {
   expect(await rowKeys()).toEqual(['task:m-10', 'task:z-1', 'task:c-2'])
 })
 
-test('/clear finds the board again', async ($, on) => {
+test('after /clear (state reset, no session.start) /kanban finds the board once', async ($, on) => {
   const runs: string[][] = []
-  on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('classic.SessionStart', () => ({}))
-  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.cwd', () => ({ value: '/p' }))
   on('process.run', (_$, e) => {
     runs.push([...e.argv])
     return ran(e.argv.includes('boards') ? JSON.stringify([BOARD]) : '')
@@ -263,11 +261,13 @@ test('/clear finds the board again', async ($, on) => {
     }
     return new Promise(() => {})
   })
-  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
-  await $.classic.SessionStart({ source: 'clear', cwd: '/p' })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const kanban = () =>
+    $.command.run({ command: 'kanban', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+  await Promise.all([kanban(), kanban()])
   const ui = await $.ui.mount({ plugin: 'kanban', surface: 'terminal', component: 'Pane', requestId: 'kanban', props: PANE })
   for (let i = 0; i < 200 && (await ui.find({ key: 'task:a-1' })) === undefined; i++) {}
 
-  expect(runs.filter(r => r.includes('boards'))).toHaveLength(2)
   expect(await ui.find({ key: 'task:a-1' })).toBeDefined()
+  expect(runs.filter(r => r.includes('boards'))).toHaveLength(1)
 })
