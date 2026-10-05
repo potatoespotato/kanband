@@ -206,6 +206,9 @@ pub struct Discovery {
     pub depth: usize,
     #[serde(default = "default_skip")]
     pub skip: Vec<String>,
+    /// `.kanban` вне обхода: доска многорепного мета-репозитория, видимая из её `repos`.
+    #[serde(default)]
+    pub include: Vec<PathBuf>,
 }
 
 fn default_depth() -> usize {
@@ -223,6 +226,7 @@ impl Default for Discovery {
         Self {
             depth: default_depth(),
             skip: default_skip(),
+            include: Vec::new(),
         }
     }
 }
@@ -257,6 +261,9 @@ impl BoardConfig {
 impl GlobalConfig {
     pub fn load(path: &Path, home: Option<&Path>) -> Result<Self, ConfigError> {
         let mut config: Self = read_yaml(path)?;
+        for include in &mut config.discovery.include {
+            *include = expand_home(include, home);
+        }
         for board in &mut config.boards {
             board.expand(home);
             board.rules.fields.specs()?;

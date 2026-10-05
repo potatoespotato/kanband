@@ -43,6 +43,7 @@
 | D29 | Skills `/task` и `/merge-train` лежат в репо `~/code/kanban` (`skills/`). В `~/.claude/skills/` — симлинки на них. Поведение под проект описывается в карточке или в `.kanban` (OQ11). | ревью |
 | D30 | Вьюер — GUI на GPUI (Zed Industries), не TUI. Заменяет `kanban-tui` (OQ12). | ревью |
 | D27 | Глобальная валидация всей доски — только шагом merge-train. Ошибки получает агент merge-train: исправляет на месте или заводит карточку (OQ10). | чат |
+| D31 | Доска, чьи `repos` лежат вне её `folder` (мета-доска), объявляется в `discovery.include` глобального конфига. Такой `.kanban` грузится при любом cwd и попадает в выдачу, если корень cwd лежит в `folder` или в `repos.*.path`. Нет файла или копия — предупреждение (core-3, migr-3). | чат |
 
 ## Tech Stack
 
@@ -57,7 +58,9 @@
 Поиск конфига для cwd:
 
 1. `.kanban` в cwd — правила поиска вверх по дереву см. OQ3a.
-2. Иначе `~/.config/kanban/config.yaml`.
+2. `discovery.include` из `~/.config/kanban/config.yaml` — доски, чьи `folder` или
+   `repos.*.path` содержат корень cwd (D31).
+3. Ни одной доски — доски `~/.config/kanban/config.yaml` по `folder`.
 
 Черновик формата:
 
@@ -167,7 +170,7 @@ kanban validate                # новое: глобальная проверк
 ```
 
 Доска выбирается флагом `--board` или по cwd (OQ3). Источник:
-`repka-back-fastapi/scripts/kanban.py:547-594`, `repka/scripts/kanban.py:587-635`.
+`repka-back-fastapi/scripts/kanban.py:547-594`, `repka/scripts/kanban.py:587-635` (оба удалены: migr-2, migr-3).
 
 ## Инварианты (переносятся в ядро)
 
@@ -214,16 +217,16 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
 | Потребитель | Что меняется |
 |---|---|
 | `repka-back-fastapi/scripts/kanban.py` | удаляется или становится обёрткой `kanban --board repka-back` |
-| `repka/scripts/kanban.py` | то же, `--board repka-meta` |
+| `repka/scripts/kanban.py` | удалён вместе с `kanban_validate.py` и `repos.json`; проверка refs — валидатор `repka/scripts/check_kanban_refs.py` (migr-3) |
 | `repka-back-fastapi/scripts/docs_status.py` | `validate_kanban` уходит в ядро; проверка refs — валидатор доски (OQ5) |
 | `.pre-commit-config.yaml:150`, `justfile:900` | проверка kanban-части убирается или читает дамп |
-| `docs/kanban/index.html` ×2 | без правок: `fetch("tasks.json")` читает дамп того же формата |
+| `docs/kanban/index.html` ×2 | удалены (migr-2, migr-3); вьюер — mod и `kanban-gui` |
 | `~/code/kanban-tui/tui.py` | заменяется `kanban-gui` на GPUI (D30) |
 | `/task` (`repka-back-fastapi/.claude/commands/task.md`) | вызовы `uv run python scripts/kanban.py` → `kanban` |
 | `/merge-train` | + шаги `kanban validate` → исправление или карточка → `kanban export --commit` |
-| `~/.claude/skills/rtask/SKILL.md` | удаляется (D28); логику двух реп — в `/task` + конфиг доски |
-| `~/.claude/skills/rmerge-train/SKILL.md` | удаляется (D28) |
-| `docs/kanban/README.md` ×2 | раздел «Как править» переписать |
+| `~/.claude/skills/rtask/SKILL.md` | удалён (D28, migr-3); логика двух реп — режим пары `/task` + `repos` в `repka/.kanban`, шаги фронта — `repka-front/.claude/kanban-procedure.md` |
+| `~/.claude/skills/rmerge-train/SKILL.md` | удалён (D28, migr-3) |
+| `docs/kanban/README.md` ×2 | переписаны под CLI `kanban` (migr-2, migr-3) |
 
 ## Code Style
 
@@ -269,7 +272,7 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
 - [ ] 15 команд CLI проходят те же предусловия, что `apply_*` в `kanban.py` (тесты на каждый переход).
 - [x] 6 параллельных клиентов × 100 мутаций разных карточек: все события в `events`, `seq` без дыр, инварианты держатся. Правки одной карточки одновременно — не сценарий нагрузки; редкие пересечения (`done`/`unblock` по чужим карточкам) решают повторы по `version`.
 - [x] `/events` (long-poll) возвращает событие ≤ 100 ms после commit мутации.
-- [ ] `index.html` обеих досок открывает дамп без правок.
+- [x] ~~`index.html` обеих досок открывает дамп без правок.~~ Снято: `index.html` удалены (migr-2, migr-3).
 - [ ] Mod: в `repka-back-fastapi` показывает доску бэка, в других местах — мета-доску (OQ3).
 - [ ] Mod: фильтр по статусу; выбор задачи открывает карточку (note, status, acceptance + state).
 - [ ] Mod: кнопка «Взять» запускает `/task <id>`; карточка обновляется без ручного действия.
@@ -290,6 +293,7 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
 - **OQ3d.** Decision: D22, по образцу `_main_checkout` (`repka-back-fastapi/scripts/kanban.py:79`).
 - **OQ3e.** Decision: D20.
 - **OQ3f.** Decision: D21. Сравнение путей — после `realpath` (симлинки, `~`).
+- **OQ3g.** Мета-доска из checkout-ов своих репозиториев. Decision: D31.
 
 **OQ4. Импорт истории.** Decision: решаем в процессе (D13).
 
