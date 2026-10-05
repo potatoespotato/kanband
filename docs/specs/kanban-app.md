@@ -98,7 +98,7 @@ repos:
   back:
     path: ~/gitlab-biocad/repka-back-fastapi
     integration_branch: qa
-    preflight: ["…"]        # /task до take; ненулевой exit — стоп
+    preflight: ["…"]        # /task до take, /merge-train до мержей репо; ненулевой exit — стоп
     setup: ["…"]            # /task в новом worktree до первой правки
     gates: ["just parity test tests/parity/{domain}", "just lint"]   # /task перед ready
     regression: ["just parity test", "just lint"]                    # /merge-train после очереди

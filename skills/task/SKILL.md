@@ -18,8 +18,14 @@ Skill общий для всех досок (D28, D29). Поведение пр�
   карточка.
 
 ```bash
-BOARDS=$(kanban boards --json)     # из cwd сессии; несколько досок → спроси, какую, и добавляй --board
-REPO_CFG() { jq --arg r "$1" '.[0].repos[$r] // (.[0].repos | if length == 1 then .[] else null end)' <<<"$BOARDS"; }
+BOARDS=$(kanban boards --json)     # доски для cwd сессии
+BOARD=$(jq -r 'if length == 1 then .[0].board_id else empty end' <<<"$BOARDS")
+# BOARD пуст → досок несколько (или ни одной): спроси пользователя, какую, задай BOARD=<board_id>
+# и дальше зови `kanban --board "$BOARD" …`.
+# repo из карточки → его конфиг; пустой repo — единственный repo доски. Нет такого → exit ≠ 0: стоп.
+REPO_CFG() { jq -ce --arg b "$BOARD" --arg r "$1" '
+  (.[] | select(.board_id == $b) | .repos) as $repos
+  | if $r != "" then $repos[$r] else ($repos | if length == 1 then .[] else null end) end' <<<"$BOARDS"; }
 ```
 
 🛑 **Доску правит только CLI `kanban`.** Дамп `tasks.json` руками не правь и в
@@ -68,7 +74,7 @@ kanban show "$ARGUMENTS" | jq -r '.note' | head -1      # у фронта: pair:
 2. **Репозиторий карточки** — поле `repo` (у доски с одним репо его нет):
    ```bash
    R=$(kanban show "$ARGUMENTS" | jq -r '.repo // empty')
-   CFG=$(REPO_CFG "$R")                       # null → repo не объявлен: стоп
+   CFG=$(REPO_CFG "$R") || { echo "repo '$R' не объявлен в repos доски"; }   # стоп, отчёт
    REPO_DIR=$(jq -r .path <<<"$CFG")
    BASE=$(jq -r .integration_branch <<<"$CFG")
    git -C "$REPO_DIR" rev-parse --verify "$BASE"

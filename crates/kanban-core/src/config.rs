@@ -113,7 +113,8 @@ pub struct Repo {
     pub path: PathBuf,
     /// Ветка, в которую вливает merge-train; `ready` с неё не принимается.
     pub integration_branch: String,
-    /// Shell-команды до `take`; ненулевой exit — стоп.
+    /// Shell-команды до `take` (`/task`) и до мержей репозитория (`/merge-train`);
+    /// ненулевой exit — стоп.
     #[serde(default)]
     pub preflight: Vec<String>,
     /// Shell-команды в новом worktree до первой правки.
@@ -122,7 +123,7 @@ pub struct Repo {
     /// Гейты `/task` перед `ready`; `{domain}` — поле `domain` карточки.
     #[serde(default)]
     pub gates: Vec<String>,
-    /// Регресс-чек `/merge-train` после очереди репозитория.
+    /// Регресс-чек `/merge-train` после очереди репозитория; пусто — репозиторий не мержится.
     #[serde(default)]
     pub regression: Vec<String>,
     /// Файлы проектной процедуры относительно `path`, BLOCKING для обоих skills.

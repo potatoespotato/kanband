@@ -16,10 +16,16 @@ Skill общий для всех досок (D28, D29). Поведение пр�
 карточки.
 
 ```bash
-BOARDS=$(kanban boards --json)     # из cwd сессии; несколько досок → спроси, какую, и добавляй --board
-REPO_CFG() { jq --arg r "$1" '.[0].repos[$r] // (.[0].repos | if length == 1 then .[] else null end)' <<<"$BOARDS"; }
-repo_dir() { REPO_CFG "$1" | jq -r .path; }
-base_of()  { REPO_CFG "$1" | jq -r .integration_branch; }
+BOARDS=$(kanban boards --json)     # доски для cwd сессии
+BOARD=$(jq -r 'if length == 1 then .[0].board_id else empty end' <<<"$BOARDS")
+# BOARD пуст → досок несколько (или ни одной): спроси пользователя, какую, задай BOARD=<board_id>
+# и дальше зови `kanban --board "$BOARD" …`.
+# repo из карточки → его конфиг; пустой repo — единственный repo доски. Нет такого → exit ≠ 0: стоп.
+REPO_CFG() { jq -ce --arg b "$BOARD" --arg r "$1" '
+  (.[] | select(.board_id == $b) | .repos) as $repos
+  | if $r != "" then $repos[$r] else ($repos | if length == 1 then .[] else null end) end' <<<"$BOARDS"; }
+repo_dir() { REPO_CFG "$1" | jq -er .path; }
+base_of()  { REPO_CFG "$1" | jq -er .integration_branch; }
 ```
 
 🛑 **Доску правит только CLI `kanban`.**
@@ -46,7 +52,12 @@ git -C "$D" rev-parse --abbrev-ref HEAD        # ожидается $B — ме�
 git -C "$D" status --porcelain                 # ожидается пусто
 ```
 Не та ветка или грязное дерево → этот репо не мержи (другой можно), отчёт.
-Команды `preflight` репозитория — тоже здесь; провал → репо не мержи.
+Команды `preflight` репозитория — тоже здесь, из `cwd = $D`; провал → репо не мержи.
+`repo_dir`/`base_of` с ненулевым exit — repo карточки не объявлен в `repos`: репо не
+мержи, отчёт.
+
+Пустой `regression` у репозитория очереди → этот репо не мержи: регресс-чек (§4)
+нечем прогнать. Попроси пользователя дописать `regression` в `.kanban`.
 
 ## 1. Очередь
 
@@ -204,7 +215,7 @@ git -C "$D" worktree prune
 ## 4. Регресс-чек после очереди репозитория
 
 Один раз на репозиторий, если в него был хотя бы один мерж. Из main-checkout на `$B`:
-каждая команда `regression` (пусто → `gates` без `{domain}`-сужения), через `task_run`.
+каждая команда `regression` (пустой список отсечён в §0), через `task_run`.
 Проектные шаги до и после прогона — по `procedure`.
 
 Критерий — **не хуже baseline поимённо**:
