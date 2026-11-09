@@ -394,3 +394,43 @@ fn export_returns_dump_and_target_path() {
     assert_eq!(keys, ["c", "s"], "новые домены получили записи");
     assert!(out.text.ends_with("}\n"));
 }
+
+#[test]
+fn new_field_default_is_backfilled_after_config_change() {
+    let h = Harness::start("");
+    let seq = h.events(0, 0).last_seq;
+    // Поле объявлено после того, как карточки уже есть.
+    std::thread::sleep(Duration::from_millis(20));
+    let text = std::fs::read_to_string(&h.board.config).unwrap();
+    std::fs::write(
+        &h.board.config,
+        format!("{text}fields:\n  repo: {{ default: back, choices: [back, docs] }}\n"),
+    )
+    .unwrap();
+
+    let dump = h.board().dump;
+    let repos: Vec<&serde_json::Value> = dump["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["repo"])
+        .collect();
+    assert!(repos.iter().all(|r| *r == "back"), "{repos:?}");
+
+    let events = h.events(seq, 0).events;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["op"], "backfill");
+    assert_eq!(events[0]["actor"], "kanband");
+    assert_eq!(
+        events[0]["new"],
+        serde_json::json!({ "value": "back", "tasks": 7 })
+    );
+
+    // Тот же конфиг — повторного дозаполнения нет.
+    h.board();
+    assert!(
+        h.events(events[0]["seq"].as_i64().unwrap(), 0)
+            .events
+            .is_empty()
+    );
+}

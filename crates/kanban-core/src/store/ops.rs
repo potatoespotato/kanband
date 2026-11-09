@@ -782,6 +782,64 @@ fn domain_edit(
     Ok(format!("domain {key} ({})", names.join(", ")))
 }
 
+impl Store {
+    /// Дозаполнить у карточек доски недостающие ключи полей с `default` (D32).
+    ///
+    /// `default` схемы применяется только в `add`: поле, объявленное позже, у
+    /// существующих карточек отсутствует, и фильтр `--field` их не находит. Ключ с
+    /// явным `null` не трогается. Одно событие на поле (`task_id` NULL): `new` —
+    /// значение и число карточек. Дозаполнять нечего — `None`.
+    pub fn backfill_defaults(
+        &mut self,
+        board_id: &str,
+        rules: &BoardRules,
+        actor: &str,
+    ) -> Result<Option<i64>> {
+        let specs = rules
+            .fields
+            .specs()
+            .map_err(|e| KanbanError::Config(e.to_string()))?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut last = None;
+        for (name, spec) in specs {
+            let Some(default) = spec.default else {
+                continue;
+            };
+            let path = format!("$.\"{name}\"");
+            let count = tx.execute(
+                &format!(
+                    "UPDATE tasks SET fields = json_set(fields, ?2, json(?3)), version = version + 1,
+                     updated_at = {NOW} WHERE board_id = ?1 AND json_type(fields, ?2) IS NULL"
+                ),
+                params![board_id, path, json(&default)],
+            )?;
+            if count > 0 {
+                let new = serde_json::json!({ "value": default, "tasks": count });
+                last = Some(insert_event(
+                    &tx,
+                    board_id,
+                    None,
+                    actor,
+                    Op::Backfill.as_str(),
+                    Some(&name),
+                    &Value::Null,
+                    &new,
+                )?);
+            }
+        }
+        if last.is_some() {
+            tx.execute(
+                &format!("UPDATE boards SET updated_at = {NOW} WHERE id = ?1"),
+                [board_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(last)
+    }
+}
+
 /// Ключи `meta`. `epics` — отдельная таблица, правится не здесь.
 fn meta_edit(ctx: &mut Ctx<'_>, set: &Map<String, Value>) -> Result<String> {
     if set.is_empty() {

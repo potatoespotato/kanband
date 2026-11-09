@@ -21,6 +21,8 @@ pub enum Op {
     Edit,
     DomainEdit,
     MetaEdit,
+    /// Дозаполнение `default` полей доски у карточек без ключа (D32); не команда клиента.
+    Backfill,
 }
 
 impl Op {
@@ -41,6 +43,7 @@ impl Op {
             Self::Edit => "edit",
             Self::DomainEdit => "domain-edit",
             Self::MetaEdit => "meta-edit",
+            Self::Backfill => "backfill",
         }
     }
 }

@@ -21,9 +21,36 @@ pub struct Storage {
     readers: Mutex<Vec<Store>>,
     /// Последний `seq` хранилища; long-poll ждёт его изменения.
     pub seq: watch::Sender<i64>,
+    /// D32: набор `default` полей, по которому доска уже дозаполнена (board_id → отпечаток).
+    defaults: Mutex<HashMap<String, String>>,
 }
 
 impl Storage {
+    /// Набор `default` доски не тот, по которому она дозаполнена (или ещё не дозаполнялась).
+    pub fn defaults_changed(&self, board_id: &str, fingerprint: &str) -> bool {
+        self.defaults
+            .lock()
+            .expect("defaults lock")
+            .get(board_id)
+            .map(String::as_str)
+            != Some(fingerprint)
+    }
+
+    pub fn mark_defaults(&self, board_id: &str, fingerprint: String) {
+        self.defaults
+            .lock()
+            .expect("defaults lock")
+            .insert(board_id.to_owned(), fingerprint);
+    }
+
+    /// После `import` карточки приходят из снимка: дозаполнить заново.
+    pub fn forget_defaults(&self, board_id: &str) {
+        self.defaults
+            .lock()
+            .expect("defaults lock")
+            .remove(board_id);
+    }
+
     pub fn write<T>(&self, f: impl FnOnce(&mut Store) -> T) -> T {
         f(&mut self.writer.lock().expect("writer lock"))
     }
@@ -132,6 +159,7 @@ impl AppState {
             writer: Mutex::new(store),
             readers: Mutex::new(Vec::new()),
             seq,
+            defaults: Mutex::new(HashMap::new()),
         });
         storages.insert(path.to_owned(), storage.clone());
         Ok(storage)

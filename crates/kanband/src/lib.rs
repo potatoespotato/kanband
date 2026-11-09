@@ -114,12 +114,52 @@ fn notify(storage: &Storage, seq: i64) {
     });
 }
 
-fn opened(
+/// `actor` событий, которые пишет сам демон, а не клиент.
+const DAEMON_ACTOR: &str = "kanband";
+
+/// Отпечаток набора `default` полей доски: смена `.kanban` с новым `default` — новый отпечаток.
+fn defaults_fingerprint(config: &BoardConfig) -> Result<String, ApiError> {
+    let specs = config
+        .rules
+        .fields
+        .specs()
+        .map_err(|e| error(ErrorKind::Config, e.to_string()))?;
+    let defaults: Vec<(String, Value)> = specs
+        .into_iter()
+        .filter_map(|(name, spec)| spec.default.map(|d| (name, d)))
+        .collect();
+    Ok(json!(defaults).to_string())
+}
+
+/// D32: у карточек без ключа поля с `default` — дозаполнить. Один раз на набор `default`
+/// доски: первый запрос после старта демона или после смены `.kanban`.
+async fn ensure_defaults(
+    config: &Arc<BoardConfig>,
+    storage: &Arc<Storage>,
+) -> Result<(), ApiError> {
+    let fingerprint = defaults_fingerprint(config)?;
+    if !storage.defaults_changed(&config.board_id, &fingerprint) {
+        return Ok(());
+    }
+    let c = config.clone();
+    let seq = with_writer(storage, move |s| {
+        s.backfill_defaults(&c.board_id, &c.rules, DAEMON_ACTOR)
+    })
+    .await?;
+    storage.mark_defaults(&config.board_id, fingerprint);
+    if let Some(seq) = seq {
+        notify(storage, seq);
+    }
+    Ok(())
+}
+
+async fn opened(
     app: &AppState,
     board: &kanban_core::api::BoardRef,
 ) -> Result<(Arc<BoardConfig>, Arc<Storage>), ApiError> {
     let config = app.board(board)?;
     let storage = app.storage(&config.storage)?;
+    ensure_defaults(&config, &storage).await?;
     Ok((config, storage))
 }
 
@@ -129,7 +169,7 @@ async fn mutate(
     State(app): State<Arc<AppState>>,
     Json(req): Json<MutateRequest>,
 ) -> Reply<Mutated> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let req = Arc::new(req);
     for _ in 0..MAX_RETRIES {
         let checked = if config.rules.validators.is_empty() {
@@ -184,7 +224,7 @@ fn task_value(config: &BoardConfig, t: &kanban_core::Task) -> Value {
 }
 
 async fn task(State(app): State<Arc<AppState>>, Json(req): Json<TaskRequest>) -> Reply<Value> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let board_id = config.board_id.clone();
     let id = req.id.clone();
     let found = with_reader(&storage, move |s| s.task(&board_id, &id)).await?;
@@ -201,7 +241,7 @@ async fn tasks(
     State(app): State<Arc<AppState>>,
     Json(req): Json<TasksRequest>,
 ) -> Reply<Vec<Value>> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let board_id = config.board_id.clone();
     let filter = Filter {
         ids: None,
@@ -217,7 +257,7 @@ async fn board(
     State(app): State<Arc<AppState>>,
     Json(req): Json<BoardRequest>,
 ) -> Reply<BoardDump> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let c = config.clone();
     let (text, seq, times) = with_reader(&storage, move |s| {
         Ok((
@@ -234,7 +274,7 @@ async fn board(
 
 /// Long-poll: события после `since`; пусто — ждать до `timeout_ms` (не больше 30 с).
 async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>) -> Reply<Events> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let mut changed = storage.seq.subscribe();
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(req.timeout_ms).min(MAX_WAIT);
@@ -263,7 +303,7 @@ async fn create(
     State(app): State<Arc<AppState>>,
     Json(req): Json<CreateRequest>,
 ) -> Reply<Mutated> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let c = config.clone();
     let seq = with_writer(&storage, move |s| {
         s.create(&c.board_id, c.title.as_deref(), &req.actor)
@@ -285,7 +325,7 @@ async fn import(
     State(app): State<Arc<AppState>>,
     Json(req): Json<ImportRequest>,
 ) -> Reply<Mutated> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let snapshot =
         dump::parse(&req.text).map_err(|e| error(ErrorKind::BadRequest, e.to_string()))?;
     // Схема отклонит битый снимок и сама; проверка здесь даёт список всех ошибок, а не первую.
@@ -304,6 +344,8 @@ async fn import(
     })
     .await?;
     notify(&storage, seq);
+    storage.forget_defaults(&config.board_id);
+    ensure_defaults(&config, &storage).await?;
     Ok(Json(Mutated {
         summary,
         first_seq: seq,
@@ -315,7 +357,7 @@ async fn export(
     State(app): State<Arc<AppState>>,
     Json(req): Json<BoardRequest>,
 ) -> Reply<Exported> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let c = config.clone();
     let text = with_reader(&storage, move |s| {
         s.export(&c.board_id, &c.rules.dump, Some(&c.folder))
@@ -330,7 +372,7 @@ async fn validate_board(
     State(app): State<Arc<AppState>>,
     Json(req): Json<BoardRequest>,
 ) -> Reply<Validated> {
-    let (config, storage) = opened(&app, &req.board)?;
+    let (config, storage) = opened(&app, &req.board).await?;
     let board_id = config.board_id.clone();
     let board = with_reader(&storage, move |s| s.board(&board_id)).await?;
     let mut errors = validate(&board);

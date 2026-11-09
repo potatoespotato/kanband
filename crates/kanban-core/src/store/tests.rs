@@ -287,3 +287,84 @@ fn migration_backfills_created_at_from_updated_at() {
         }
     );
 }
+
+fn rules_with_defaults() -> BoardRules {
+    serde_norway::from_str(
+        "repos:\n  r: { path: /p, integration_branch: qa }\n\
+         fields:\n  layer: { default: \"\" }\n  repo: { default: back, choices: [back, docs] }\n  note2: { nullable: true }\n",
+    )
+    .unwrap()
+}
+
+#[test]
+fn backfill_defaults_fills_only_missing_keys() {
+    let (mut store, _) = store();
+    // x-3: ключ есть с явным null — не трогается; x-2: layer "" уже есть.
+    store
+        .conn
+        .execute(
+            "UPDATE tasks SET fields = json_set(fields, '$.repo', json('null')) WHERE id = 'x-3'",
+            [],
+        )
+        .unwrap();
+    let before = store.last_seq("b").unwrap();
+
+    let seq = store
+        .backfill_defaults("b", &rules_with_defaults(), "kanband")
+        .unwrap();
+
+    let tasks = store.tasks("b", &Filter::default()).unwrap();
+    let field = |id: &str, name: &str| {
+        tasks
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .fields
+            .get(name)
+            .cloned()
+    };
+    assert_eq!(field("x-1", "repo"), Some(Value::from("back")));
+    assert_eq!(field("x-2", "repo"), Some(Value::from("back")));
+    assert_eq!(field("x-3", "repo"), Some(Value::Null));
+    assert_eq!(field("x-1", "layer"), Some(Value::from("")));
+    // Поле без default не дозаполняется.
+    assert_eq!(field("x-1", "note2"), None);
+
+    // Одно событие на поле: task_id NULL, op backfill, new — значение и число карточек.
+    let events = store.events_since("b", before, 100).unwrap();
+    assert_eq!(seq, events.last().map(|e| e.seq));
+    let summary: Vec<(Option<String>, String, Option<String>, Value)> = events
+        .into_iter()
+        .map(|e| (e.task_id, e.op, e.field, e.new))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                None,
+                "backfill".into(),
+                Some("layer".into()),
+                serde_json::json!({ "value": "", "tasks": 2 })
+            ),
+            (
+                None,
+                "backfill".into(),
+                Some("repo".into()),
+                serde_json::json!({ "value": "back", "tasks": 2 })
+            ),
+        ]
+    );
+}
+
+#[test]
+fn backfill_defaults_is_idempotent() {
+    let (mut store, _) = store();
+    let rules = rules_with_defaults();
+    store.backfill_defaults("b", &rules, "kanband").unwrap();
+    let seq = store.last_seq("b").unwrap();
+    assert_eq!(
+        store.backfill_defaults("b", &rules, "kanband").unwrap(),
+        None
+    );
+    assert_eq!(store.last_seq("b").unwrap(), seq);
+}
