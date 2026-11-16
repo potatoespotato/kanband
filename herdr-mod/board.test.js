@@ -9,7 +9,9 @@ import {
   launchArgs,
   mergeBoards,
   repoFolder,
+  dbChanged,
   storageDir,
+  storageFile,
   transitions,
 } from "./board.js";
 
@@ -66,6 +68,34 @@ describe("storageDir", () => {
     expect(storageDir("repos:\n  storage: x/y.db\n", "/h")).toBeNull();
     expect(storageDir(null, "/h")).toBeNull();
   });
+});
+
+describe("dbChanged", () => {
+  const file = "/h/.local/share/kanban/kanban.db";
+
+  test("reacts to the board database and its sqlite side files", () => {
+    expect(dbChanged([file], file)).toBe(true);
+    expect(dbChanged(["/h/.local/share/kanban/kanban.db-wal"], file)).toBe(true);
+    expect(dbChanged(["/h/.local/share/kanban/kanban.db-shm"], file)).toBe(true);
+  });
+
+  test("ignores another board's database in the same folder", () => {
+    expect(dbChanged(["/h/.local/share/kanban/repka.db", "/h/.local/share/kanban/repka.db-wal"], file)).toBe(false);
+    expect(dbChanged(["/h/.local/share/kanban/kanban.dbx"], file)).toBe(false);
+  });
+
+  test("reacts to the folder root, which means refresh everything", () => {
+    expect(dbChanged(["/h/.local/share/kanban"], file)).toBe(true);
+  });
+
+  test("ignores an empty batch from cancel()", () => {
+    expect(dbChanged([], file)).toBe(false);
+  });
+});
+
+test("storageFile returns the database path with ~ expanded", () => {
+  expect(storageFile("storage: ~/k/kanban.db\n", "/h")).toBe("/h/k/kanban.db");
+  expect(storageFile("repos: {}\n", "/h")).toBeNull();
 });
 
 test("columns keep board order, sort ids numerically and collect unknown statuses", () => {

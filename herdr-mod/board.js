@@ -24,14 +24,29 @@ export function mergeBoards(lists) {
   return [...seen.values()];
 }
 
-/** Папка базы доски: верхний ключ `storage:` в `.kanban`; null, если ключа нет. */
-export function storageDir(configText, home) {
+/** Файл базы доски: верхний ключ `storage:` в `.kanban`; null, если ключа нет. */
+export function storageFile(configText, home) {
   const line = (configText ?? "").split("\n").find((l) => /^storage:\s*\S/.test(l));
   if (!line) return null;
   const raw = line.replace(/^storage:\s*/, "").replace(/\s+#.*$/, "").trim().replace(/^["']|["']$/g, "");
-  const path = raw.startsWith("~/") ? `${home}/${raw.slice(2)}` : raw;
-  const cut = path.lastIndexOf("/");
+  return raw.startsWith("~/") ? `${home}/${raw.slice(2)}` : raw;
+}
+
+/** Папка базы доски; null, если ключа нет. */
+export function storageDir(configText, home) {
+  const path = storageFile(configText, home);
+  const cut = path?.lastIndexOf("/") ?? -1;
   return cut > 0 ? path.slice(0, cut) : null;
+}
+
+/**
+ * Касается ли пачка путей `watchFolder` базы доски: сам файл, его `-wal`/`-shm`/`-journal`
+ * или корень папки (watchFolder: «пачка с корнем — обнови всё»). Базы других досок в той же
+ * папке — мимо.
+ */
+export function dbChanged(paths, file) {
+  const dir = file.slice(0, file.lastIndexOf("/"));
+  return paths.some((p) => p === file || p.startsWith(`${file}-`) || p === dir || p === `${dir}/`);
 }
 
 function idKey(id) {

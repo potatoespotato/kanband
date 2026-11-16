@@ -1,17 +1,31 @@
 // Доска kanban во вкладке herdr-app (D30, D33, D34): колонки по статусу, агент карточки по меткам
-// терминала. Клик раскрывает карточку на месте; в ней правка (kanban edit), переходы, критерии,
-// блокеры, «Открыть агента», «Запустить». Открыть: tab.new {mod: "kanban"}.
+// терминала. Клик открывает карточку в модалке — копии этого mod в оверлее (`openOverlay`,
+// props {card, board}); в ней правка (kanban edit), переходы, критерии, блокеры, «Открыть агента»,
+// «Запустить». Открыть доску: tab.new {mod: "kanban"}.
 
-import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
-import { checking, exec, home, panes, readTextFile, run, spaces, terminals, theme, watchFolder } from "herdr";
+import { View, div, list, svg } from "gpui-kit";
+import { v_flex, h_flex, Input, InputState, Scrollbar, Textarea, TextareaState } from "gpui-base";
+import {
+  checking, closeOverlay, exec, home, openOverlay, panes, props, readTextFile, run, spaces, terminals, theme, watchFolder,
+} from "herdr";
 
 import {
-  COLUMNS, agentsByCard, columns, editArgs, execError, hostSpaces, launchArgs, mergeBoards, storageDir, transitions,
+  COLUMNS, agentsByCard, columns, dbChanged, editArgs, execError, hostSpaces, launchArgs, mergeBoards, storageDir, storageFile,
+  transitions,
 } from "./board.js";
 
 /** Резервный опрос: watchFolder могут отобрать (herdr.d.ts, watchFolder). */
 const POLL_MS = 10_000;
+/** Форма paper-md (viewer.css): радиус, жёсткая тень, шрифты из ~/.config/paper-md. Цвета — тема herdr. */
+const RADIUS = 2;
+/** Множитель всех размеров текста доски и модалки. */
+const FONT_SCALE = 1.2;
+const fs = (px) => Math.round(px * FONT_SCALE * 2) / 2;
+const STROKE = 1.5;
+const FONT_UI = "Anka/Coder";
+const FONT_TEXT = "Annotation Mono Comic Cyrillic";
+/** Модалка карточки: ширина в px, высота — доля окна (OverlaySpec). */
+const MODAL = { width: 760, height: 0.85 };
 const LABEL = { todo: "todo", in_progress: "in progress", to_merge: "to merge", divergence: "divergence", done: "done", other: "прочее" };
 const MOVE = { take: "Взять", reset: "В todo", unready: "Вернуть в работу", diverge: "Divergence…", done: "Done" };
 const PROMPT = {
@@ -25,8 +39,8 @@ export default class Kanban extends View {
     this.boards = [];
     this.current = null;
     this.tasks = [];
+    this.cols = columns([]);
     this.error = null;
-    this.selected = null;
     this.loaded = false;
     this.folders = [];
     this.edit = null;
@@ -35,6 +49,14 @@ export default class Kanban extends View {
     this.cardError = null;
     this.busy = false;
     this.handle = cx.focus_handle();
+    // Копия в оверлее: одна карточка доски, доску передал открывший (props {card, board}).
+    const p = checking() ? null : props();
+    this.modal = p?.overlay && p.card && p.board ? { overlay: p.overlay, card: p.card } : null;
+    if (this.modal) {
+      this.boards = [p.board];
+      this.current = p.board.board_id;
+      this.folders = [p.board.folder];
+    }
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
@@ -51,7 +73,7 @@ export default class Kanban extends View {
   refresh(cx) {
     cx.spawn(async (cx) => {
       try {
-        await this.loadBoards();
+        if (!this.modal) await this.loadBoards();
         await this.loadTasks();
         this.error = null;
       } catch (e) {
@@ -80,11 +102,13 @@ export default class Kanban extends View {
     const b = this.board();
     if (!b) {
       this.tasks = [];
+      this.cols = columns([]);
       return;
     }
     const r = await exec("kanban", ["--board", b.board_id, "list", "--json"], { cwd: b.folder });
     if (r.code !== 0) throw new Error(execError("kanban list", r));
     this.tasks = JSON.parse(r.stdout);
+    this.cols = columns(this.tasks);
   }
 
   /** Следит за папкой базы текущей доски; при смене доски — новая слежка. */
@@ -95,12 +119,16 @@ export default class Kanban extends View {
     this.watched = b.board_id;
     const id = b.board_id;
     cx.spawn(async (cx) => {
-      const dir = storageDir(await readTextFile(b.config), home());
-      if (!dir) return;
+      const config = await readTextFile(b.config);
+      const dir = storageDir(config, home());
+      const file = storageFile(config, home());
+      if (!dir || !file) return;
       while (this.watched === id) {
         this.watch = watchFolder(dir);
-        await this.watch;
+        const paths = await this.watch;
         if (this.watched !== id) return;
+        // В папке базы лежат базы и других досок: их записи не перегружают эту.
+        if (!dbChanged(paths, file)) continue;
         try {
           await this.loadTasks();
           this.error = null;
@@ -141,15 +169,19 @@ export default class Kanban extends View {
     this.cardError = null;
   }
 
-  select(id, cx) {
-    this.selected = this.selected === id ? null : id;
-    this.resetCardState();
-    cx.notify();
+  /** Открывает карточку в модалке поверх окна; Esc и клик мимо закрывают её. */
+  openCard(id) {
+    const b = this.board();
+    if (!b) return;
+    openOverlay({ mod: "kanban", kind: "dialog", width: MODAL.width, height: MODAL.height, props: { card: id, board: b } });
+  }
+
+  closeModal() {
+    if (this.modal) closeOverlay(this.modal.overlay);
   }
 
   switchBoard(id, cx) {
     this.current = id;
-    this.selected = null;
     this.resetCardState();
     this.refresh(cx);
   }
@@ -213,13 +245,10 @@ export default class Kanban extends View {
 
   key(e, cx) {
     if (e.key !== "escape") return;
-    if (this.edit || this.prompt || this.confirmDone) {
-      this.edit = null;
-      this.prompt = null;
-      this.confirmDone = null;
-    } else {
-      this.selected = null;
-    }
+    if (!(this.edit || this.prompt || this.confirmDone)) return this.closeModal();
+    this.edit = null;
+    this.prompt = null;
+    this.confirmDone = null;
     cx.stop_propagation();
     cx.notify();
   }
@@ -227,30 +256,40 @@ export default class Kanban extends View {
   agentMark(t, status) {
     if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
     if (status === "blocked")
-      return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+      return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(fs(10.5)).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
     if (status === "idle") return div().size(7).mx(2).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(2).flex_none().rounded(4).bg(t[status] ?? t.dim);
   }
 
+  /** Кнопка paper: рамка чернилами, верхний регистр; primary — чернила на бумаге наоборот. */
   button(t, id, text, kind, action) {
     const primary = kind === "primary";
     const danger = kind === "danger";
-    return h_flex().id(id).h(26).px(10).items_center().rounded(7).border_1()
-      .border_color(primary ? t.solid : danger ? t.blocked : t.input).bg(primary ? t.solid : danger ? t.blocked + "1f" : t.raised)
-      .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground).text_size(11.5).font_medium()
+    const ink = primary ? t.solid : danger ? t.blocked : t.foreground;
+    return h_flex().id(id).h(24).px(10).items_center().rounded(RADIUS).border(STROKE).border_color(ink)
+      .bg(primary ? t.solid : danger ? t.blocked + "14" : t.raised)
+      .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.muted).text_size(fs(11))
       .when(this.busy, (el) => el.opacity(0.5))
-      .when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => action(cx)))
-      .child(text);
+      .when(!this.busy, (el) => el.cursor_pointer()
+        .hover((s) => (primary ? s.opacity(0.88) : s.bg(t.hover).text_color(danger ? t.blocked : t.foreground)))
+        .on_click((_e, cx) => action(cx)))
+      .child(text.toUpperCase());
   }
 
   chip(t, id, text, active, action) {
-    return h_flex().id(id).h(22).px(8).items_center().rounded(6).cursor_pointer().text_size(11.5)
-      .bg(active ? t.selected : t.raised).border_1().border_color(active ? t.accent : t.border).text_color(t.foreground)
+    return h_flex().id(id).h(22).px(8).items_center().rounded(RADIUS).cursor_pointer().text_size(fs(11))
+      .bg(active ? t.selected : t.raised).border(STROKE).border_color(active ? t.accent : t.border)
+      .text_color(active ? t.foreground : t.muted).hover((s) => s.border_color(t.foreground).text_color(t.foreground))
       .on_click((_e, cx) => action(cx)).child(text);
   }
 
+  /** Подпись раздела paper (`.label`): мелко, верхний регистр, тускло. */
   section(t, title) {
-    return div().pt(8).pb(2).text_size(10.5).text_color(t.dim).child(title);
+    return div().pt(10).pb(3).text_size(fs(9.5)).text_color(t.dim).child(title.toUpperCase());
+  }
+
+  input(t, el, focused = false) {
+    return el.rounded(RADIUS).border(STROKE).border_color(focused ? t.accent : t.foreground).bg(t.background).font_family(FONT_TEXT);
   }
 
   /** Поля доски: в правке — выбор из choices или ввод; иначе — значения. */
@@ -260,9 +299,9 @@ export default class Kanban extends View {
     const editing = this.edit?.id === task.id;
     return v_flex().gap(4).child(this.section(t, "Поля")).children(fields.map((f) => {
       const row = h_flex().id(`field-${f.name}`).gap(6).items_center().flex_wrap()
-        .child(div().w(70).flex_none().text_size(11.5).text_color(t.muted).child(f.name));
-      if (!editing || !f.editable) return row.child(div().text_size(12).text_color(t.foreground).child(task[f.name] == null || task[f.name] === "" ? "—" : String(task[f.name])));
-      if (!f.choices) return row.child(Input.new(this.edit.text[f.name]).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12));
+        .child(div().w(70).flex_none().text_size(fs(11)).text_color(t.muted).child(f.name));
+      if (!editing || !f.editable) return row.child(div().text_size(fs(12)).text_color(t.foreground).child(task[f.name] == null || task[f.name] === "" ? "—" : String(task[f.name])));
+      if (!f.choices) return row.child(this.input(t, Input.new(this.edit.text[f.name]).flex_1().h(26).px(8).text_size(fs(12))));
       const options = [...(f.nullable ? [null] : []), ...f.choices];
       return row.children(options.map((v) => this.chip(t, `f-${f.name}-${v ?? "null"}`, v == null ? "—" : v === "" ? "«»" : v, (this.edit.fields[f.name] ?? null) === v, (cx) => {
         this.edit.fields[f.name] = v;
@@ -279,35 +318,35 @@ export default class Kanban extends View {
     const blocked = task.blocked_by ?? [];
     return v_flex().gap(2).pt(4)
       .when(editing, (el) => el.child(this.section(t, "Title"))
-        .child(Input.new(this.edit.title).h(28).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5)))
+        .child(this.input(t, Input.new(this.edit.title).h(28).px(8).text_size(fs(12.5)), true)))
       .child(this.section(t, "Note"))
-      .when(editing, (el) => el.child(Textarea.new(this.edit.note).px(8).py(6).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12)))
-      .when(!editing, (el) => el.child(div().text_size(12).text_color(task.note ? t.foreground : t.muted).child(task.note || "—")))
+      .when(editing, (el) => el.child(this.input(t, Textarea.new(this.edit.note).px(8).py(6).text_size(fs(12)))))
+      .when(!editing, (el) => el.child(div().font_family(FONT_TEXT).text_size(fs(12)).line_height(1.5).text_color(task.note ? t.foreground : t.muted).child(task.note || "—")))
       .child(this.fieldsView(t, task) ?? div())
       .child(this.section(t, "Blocked by"))
       .child(h_flex().gap(4).flex_wrap().items_center()
-        .children(blocked.map((label) => h_flex().id(`bl-${label}`).gap(4).h(22).px(8).items_center().rounded(6).bg(t.raised).text_size(11.5)
+        .children(blocked.map((label) => h_flex().id(`bl-${label}`).gap(4).h(22).px(8).items_center().rounded(RADIUS).border(STROKE).border_color(t.border).bg(t.raised).text_size(fs(11))
           .child(label)
           .child(div().id(`unbl-${label}`).cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.blocked))
             .on_click((_e, cx) => this.mutate(task.id, ["unblock", label, "--id", task.id], cx)).child("✕"))))
         .child(this.chip(t, `add-block-${task.id}`, "+ блокер", prompt?.kind === "block", (cx) => this.openPrompt(task, "block", cx))))
       .when((task.acceptance?.length ?? 0) > 0 || ["todo", "in_progress"].includes(task.status), (el) => el.child(this.section(t, "Acceptance"))
         .children((task.acceptance ?? []).map((a, i) => h_flex().id(`acc-${i}`).gap(6).items_start()
-          .child(div().flex_none().text_size(12).text_color(a.state === "met" ? t.done : t.dim).child(a.state === "met" ? "✓" : "○"))
-          .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(a.text))))
+          .child(div().flex_none().text_size(fs(12)).text_color(a.state === "met" ? t.done : t.dim).child(a.state === "met" ? "✓" : "○"))
+          .child(div().flex_1().min_w(0).font_family(FONT_TEXT).text_size(fs(12)).text_color(t.foreground).child(a.text))))
         .when(["todo", "in_progress"].includes(task.status), (el) => el.child(h_flex().pt(2)
           .child(this.chip(t, `add-acc-${task.id}`, "+ критерий", prompt?.kind === "acceptance", (cx) => this.openPrompt(task, "acceptance", cx))))))
       .when(Boolean(prompt), (el) => el.child(h_flex().pt(6).gap(6).items_center()
-        .child(Input.new(prompt.input).flex_1().h(28).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12))
+        .child(this.input(t, Input.new(prompt.input).flex_1().h(28).px(8).text_size(fs(12)), true))
         .child(this.button(t, "prompt-ok", "OK", "primary", (cx) => this.submitPrompt(task, cx)))
         .child(this.button(t, "prompt-cancel", "Отмена", "plain", (cx) => { this.prompt = null; cx.notify(); }))))
       .child(this.section(t, "Agents"))
-      .when(agents.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("Нет агента с этой карточкой")))
+      .when(agents.length === 0, (el) => el.child(div().text_size(fs(12)).text_color(t.muted).child("Нет агента с этой карточкой")))
       .children(agents.map((a) => h_flex().gap(6).items_center().py(2)
         .child(this.agentMark(t, a.status))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${a.address} · ${a.title}`))
-        .child(this.button(t, `focus-${a.address}`, "Открыть агента", "plain", () => run("agent.focus", { terminal: a.address })))))
-      .when(Boolean(error), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.blocked).child(`⚠ ${error}`)))
+        .child(div().flex_1().min_w(0).truncate().text_size(fs(12)).text_color(t.foreground).child(`${a.address} · ${a.title}`))
+        .child(this.button(t, `focus-${a.address}`, "Открыть агента", "plain", () => { run("agent.focus", { terminal: a.address }); this.closeModal(); }))))
+      .when(Boolean(error), (el) => el.child(div().pt(6).text_size(fs(11.5)).text_color(t.blocked).child(`⚠ ${error}`)))
       .child(h_flex().pt(10).gap(6).flex_wrap().items_center()
         .when(editing, (el) => el
           .child(this.button(t, "save", "Сохранить", "primary", (cx) => this.save(task, cx)))
@@ -317,53 +356,80 @@ export default class Kanban extends View {
           .children(transitions(task.status).map((op) => this.button(t, `move-${op}`,
             op === "done" && this.confirmDone === task.id ? "Точно done?" : MOVE[op], op === "done" ? "danger" : "plain", (cx) => this.move(task, op, cx))))
           .when(task.status === "todo" && Boolean(b), (el) => el
-            .child(this.button(t, "launch", "Запустить", "primary", () => run("tab.new", launchArgs(b, task)))))));
+            .child(this.button(t, "launch", "Запустить", "primary", () => { run("tab.new", launchArgs(b, task)); this.closeModal(); })))));
   }
 
-  card(t, task, agents) {
+  /** Шапка карточки: id, критерии, агент, заголовок, блокеры. Без обработчиков — её рисует и строка list. */
+  cardHead(t, task, agents, expanded, titleSize = 12.5) {
     const lead = agents[0];
     const open = task.acceptance?.filter((a) => a.state !== "met").length ?? 0;
     const total = task.acceptance?.length ?? 0;
-    const expanded = this.selected === task.id;
-    const head = v_flex().id(`head-${task.id}`).gap(4).cursor_pointer().on_click((_e, cx) => this.select(task.id, cx))
+    return v_flex().gap(4)
       .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().text_size(11).text_color(t.dim).child(task.id))
-        .when(total > 0, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(`${total - open}/${total}`)))
+        .child(div().flex_1().text_size(fs(10.5)).text_color(t.dim).child(task.id))
+        .when(total > 0, (el) => el.child(div().text_size(fs(10.5)).text_color(open ? t.dim : t.done).child(`${total - open}/${total}`)))
         .when(Boolean(lead), (el) => el.child(this.agentMark(t, lead.status))))
-      .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(task.title))
-      .when(!expanded && task.blocked_by?.length > 0, (el) => el.child(div().text_size(10.5).text_color(t.muted).child(`⛔ ${task.blocked_by.join(", ")}`)));
-    return v_flex().id(`card-${task.id}`).p(8).rounded(8).flex_none()
-      .bg(t.surface).border_1().border_color(expanded ? t.accent : t.border)
-      .when(!expanded, (el) => el.hover((s) => s.bg(t.hover)))
-      .when(expanded, (el) => el.track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx)))
-      .child(head)
-      .when(expanded, (el) => el.child(this.body(t, task, agents)));
+      .child(div().font_family(FONT_TEXT).text_size(titleSize).line_height(1.4).text_color(t.foreground).child(task.title))
+      .when(!expanded && task.blocked_by?.length > 0, (el) => el.child(div().text_size(fs(10.5)).text_color(t.muted).child(`⛔ ${task.blocked_by.join(", ")}`)));
+  }
+
+  /** Свёрнутая карточка — строка виртуального списка: без обработчиков и состояния (gpui-kit `list`). */
+  row(t, task, agents) {
+    return div().pb(8).pr(2)
+      .child(v_flex().p(8).rounded(RADIUS).cursor_pointer().bg(t.surface).border(STROKE).border_color(t.border)
+        .hover((s) => s.border_color(t.foreground))
+        .child(this.cardHead(t, task, agents, false)));
+  }
+
+  /** Модалка: карточка целиком, со скроллом; оверлей задаёт размер, так что высота определена. */
+  modalView(t) {
+    const root = v_flex().id("kanban-card").size_full().min_h(0).bg(t.surface).font_family(FONT_UI).text_color(t.foreground)
+      .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx));
+    const task = this.tasks.find((x) => x.id === this.modal.card);
+    const b = this.board();
+    if (!task || !b) {
+      const text = this.error ? `⚠ ${this.error}` : this.loaded ? `Карточки ${this.modal.card} нет на доске.` : "Загрузка карточки…";
+      return root.child(this.message(t, text));
+    }
+    const agents = agentsByCard(terminals(), b.board_id).get(task.id) ?? [];
+    return root
+      .child(h_flex().gap(8).px(18).pt(14).pb(10).items_start().border_b(STROKE).border_color(t.foreground)
+        .child(div().flex_1().min_w(0).child(this.cardHead(t, task, agents, true, 15)))
+        .child(div().id("modal-close").flex_none().px(4).cursor_pointer().text_size(fs(14)).text_color(t.muted)
+          .hover((s) => s.text_color(t.foreground)).on_click(() => this.closeModal()).child("✕")))
+      .child(v_flex().id("modal-body").flex_1().min_h(0).px(18).pb(16).overflow_y_scrollbar()
+        .child(this.body(t, task, agents)));
   }
 
   column(t, key, tasks, agents) {
-    return v_flex().id(`col-${key}`).flex_1().min_w(160).min_h(0).gap(6)
-      .child(h_flex().gap(6).px(4).items_center()
-        .child(div().text_size(12).font_semibold().text_color(t.foreground).child(LABEL[key]))
-        .child(div().text_size(11).text_color(t.dim).child(String(tasks.length))))
-      .child(v_flex().id(`list-${key}`).flex_1().min_h(0).gap(6).overflow_y_scrollbar()
-        .children(tasks.map((task) => this.card(t, task, agents.get(task.id) ?? []))));
+    return v_flex().id(`col-${key}`).flex_1().min_w(170).min_h(0)
+      .child(h_flex().gap(6).px(2).pb(6).mb(8).items_center().border_b(STROKE).border_color(t.foreground)
+        .child(div().text_size(fs(11)).text_color(t.foreground).child(LABEL[key].toUpperCase()))
+        .child(div().flex_1())
+        .child(div().text_size(fs(10.5)).text_color(t.dim).child(String(tasks.length))))
+      .child(v_flex().relative().flex_1().min_h(0)
+        .child(list(`list-${key}`, tasks.length, (i) => tasks[i].id, (i) => this.row(t, tasks[i], agents.get(tasks[i].id) ?? []))
+          .size_full()
+          .on_item_click((id) => this.openCard(id)))
+        .child(Scrollbar.vertical(`list-${key}`).absolute().inset_0()));
   }
 
   header(t) {
     const b = this.board();
-    return v_flex().gap(6).px(14).pt(12).pb(8)
+    return v_flex().gap(6).px(14).pt(12).pb(12)
       .child(h_flex().gap(8).items_center()
-        .child(div().text_size(14).font_semibold().text_color(t.foreground).child(b ? `Kanban · ${b.title ?? b.board_id}` : "Kanban"))
+        .child(div().text_size(fs(13)).text_color(t.foreground).child(b ? `KANBAN · ${(b.title ?? b.board_id).toUpperCase()}` : "KANBAN"))
         .when(this.boards.length > 1, (el) => el.children(this.boards.map((x) =>
           this.chip(t, `board-${x.board_id}`, x.title ?? x.board_id, x.board_id === this.current, (cx) => this.switchBoard(x.board_id, cx))))))
-      .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(`⚠ ${this.error} — повтор через ${POLL_MS / 1000} с`)));
+      .when(Boolean(this.error), (el) => el.child(div().text_size(fs(12)).text_color(t.blocked).child(`⚠ ${this.error} — повтор через ${POLL_MS / 1000} с`)));
   }
 
   message(t, text) {
-    return div().p(24).text_size(13).text_color(t.muted).child(text);
+    return div().p(24).text_size(fs(13)).text_color(t.muted).child(text);
   }
 
   render(cx) {
+    if (this.modal) return this.modalView(theme());
     // В init своей панели ещё нет в panes(): доски грузятся, когда появилась (или сменилась) папка space.
     const key = hostSpaces(panes(), spaces()).map((h) => h.folder).join("\n");
     if (!checking() && key !== this.hostKey) {
@@ -371,7 +437,7 @@ export default class Kanban extends View {
       if (key) this.refresh(cx);
     }
     const t = theme();
-    const root = v_flex().id("kanban").size_full().min_h(0).bg(t.canvas).text_color(t.foreground).child(this.header(t));
+    const root = v_flex().id("kanban").size_full().min_h(0).bg(t.canvas).font_family(FONT_UI).text_color(t.foreground).child(this.header(t));
     if (!this.loaded) return root.child(this.message(t, "Загрузка доски…"));
     const b = this.board();
     if (!b) {
@@ -379,10 +445,10 @@ export default class Kanban extends View {
       const where = this.folders.length ? this.folders.join(", ") : "папки space";
       return root.child(this.message(t, `Для ${where} нет доски kanban (kanban boards пуст).`));
     }
-    const cols = columns(this.tasks);
+    const cols = this.cols;
     const agents = agentsByCard(terminals(), b.board_id);
     const keys = cols.other.length ? [...COLUMNS, "other"] : COLUMNS;
-    return root.child(h_flex().id("columns").flex_1().min_h(0).items_stretch().gap(10).px(14).pb(14)
+    return root.child(h_flex().id("columns").flex_1().min_h(0).items_stretch().gap(14).px(14).pb(10)
       .children(keys.map((k) => this.column(t, k, cols[k], agents))));
   }
 }
