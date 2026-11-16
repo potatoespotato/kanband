@@ -45,15 +45,20 @@ impl World {
     }
 
     fn kanban(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_kanban"))
-            .args(args)
+        self.command(cwd, args).output().unwrap()
+    }
+
+    /// `HC_TERMINAL_ID` снят: тест, запущенный из herdr, не метит настоящий терминал (D33).
+    fn command(&self, cwd: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kanban"));
+        cmd.args(args)
             .current_dir(cwd)
             .env("KANBAN_SOCKET", &self.socket)
             .env("HOME", self.home())
             .env("XDG_CONFIG_HOME", self.home().join(".config"))
             .env("CLAUDE_CODE_SESSION_ID", "sess-1")
-            .output()
-            .unwrap()
+            .env_remove("HC_TERMINAL_ID");
+        cmd
     }
 
     fn ok(&self, cwd: &Path, args: &[&str]) -> String {
@@ -390,4 +395,105 @@ fn init_rolls_back_kanban_file_when_board_cannot_be_created() {
         !proj.join(".kanban").exists(),
         ".kanban без доски не остаётся"
     );
+}
+
+/// D33: `take` в терминале herdr ставит метки через `hc label`; вне herdr `hc` не зовёт;
+/// сбой `hc` не валит `take`.
+#[test]
+fn take_labels_herdr_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let w = World::new();
+    let proj = w.dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let text = format!(
+        "board_id: b-1\nfolder: {}\nstorage: {}\n",
+        proj.display(),
+        w.dir.path().join("k.db").display()
+    );
+    std::fs::write(proj.join(".kanban"), text).unwrap();
+    let fixture = w.dir.path().join("fixture.json");
+    std::fs::write(&fixture, FIXTURE).unwrap();
+    w.ok(&proj, &["import", fixture.to_str().unwrap()]);
+    w.ok(&proj, &["add", "--domain", "c", "--title", "third"]);
+
+    // Поддельный hc: пишет аргументы в calls, exit — из файла code.
+    let bin = w.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = w.dir.path().join("calls");
+    let code = w.dir.path().join("code");
+    std::fs::write(&code, "0").unwrap();
+    let hc = bin.join("hc");
+    std::fs::write(
+        &hc,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {}\nc=$(cat {}); [ \"$c\" = 0 ] || echo boom >&2; exit $c\n",
+            calls.display(),
+            code.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let take = |id: &str, terminal: Option<&str>| {
+        let mut cmd = w.command(&proj, &["take", id]);
+        cmd.env("PATH", &path);
+        if let Some(t) = terminal {
+            cmd.env("HC_TERMINAL_ID", t);
+        }
+        cmd.output().unwrap()
+    };
+    let calls_text = || std::fs::read_to_string(&calls).unwrap_or_default();
+
+    let out = take("c-1", None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(calls_text(), "", "вне herdr hc не вызывается");
+
+    let out = take("c-1", Some(""));
+    assert_eq!(out.status.code(), Some(1), "второй take отказан демоном");
+    assert_eq!(calls_text(), "", "пустой HC_TERMINAL_ID = вне herdr");
+
+    std::fs::write(&code, "1").unwrap();
+    let out = take("c-3", Some("t7"));
+    assert!(out.status.success(), "сбой hc не валит take");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("warning: hc label: boom"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(w.ok(&proj, &["show", "c-3"]).contains("\"in_progress\""));
+
+    std::fs::write(&code, "0").unwrap();
+    std::fs::write(&calls, "").unwrap();
+    w.ok(&proj, &["reset", "c-3"]);
+    let out = take("c-3", Some("t7"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(calls_text(), "label t7 kanban.card=c-3 kanban.board=b-1\n");
+
+    // Отказ демона: метку не ставим.
+    std::fs::write(&calls, "").unwrap();
+    let out = take("c-3", Some("t7"));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(calls_text(), "", "take отказан — hc не вызывается");
+
+    // ready/done/reset метку не трогают: hc не вызывается.
+    for args in [["reset", "c-3"], ["done", "c-1"]] {
+        let mut cmd = w.command(&proj, &args);
+        cmd.env("PATH", &path).env("HC_TERMINAL_ID", "t7");
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(calls_text(), "", "reset/done hc не вызывают");
 }

@@ -30,7 +30,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// todo → in_progress.
+    /// todo → in_progress; в терминале herdr — метки kanban.card/kanban.board (D33).
     Take { id: String },
     /// in_progress → to_merge; ветка — текущая ветка cwd.
     Ready {
@@ -257,7 +257,10 @@ impl Ctx {
     }
 
     fn mutate(&self, command: Command) -> Result<ExitCode, String> {
-        let selected = self.select()?;
+        self.mutate_on(&self.select()?, command)
+    }
+
+    fn mutate_on(&self, selected: &env::Selected, command: Command) -> Result<ExitCode, String> {
         let req = MutateRequest {
             board: selected.board_ref(),
             actor: env::actor(&self.cwd),
@@ -277,7 +280,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         client: Client::new(default_socket()),
     };
     match cli.cmd {
-        Cmd::Take { id } => ctx.mutate(Command::Take { id }),
+        Cmd::Take { id } => {
+            let selected = ctx.select()?;
+            let code = ctx.mutate_on(&selected, Command::Take { id: id.clone() })?;
+            // Переход уже записан: сбой hc не откатывает take.
+            if let Err(e) = env::terminal_label(&id, &selected.config.board_id) {
+                eprintln!("warning: hc label: {e}");
+            }
+            Ok(code)
+        }
         Cmd::Ready { id, branch } => {
             let branch = match branch {
                 Some(b) => b,

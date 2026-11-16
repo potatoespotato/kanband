@@ -120,6 +120,27 @@ pub fn actor(cwd: &Path) -> String {
     }
 }
 
+/// D33: в терминале herdr-core (`$HC_TERMINAL_ID`) — метки `kanban.card` и `kanban.board`.
+/// Вне herdr — `Ok(false)`, `hc` не вызывается.
+pub fn terminal_label(card: &str, board_id: &str) -> Result<bool, String> {
+    let Some(terminal) = std::env::var("HC_TERMINAL_ID")
+        .ok()
+        .filter(|t| !t.is_empty())
+    else {
+        return Ok(false);
+    };
+    let out = Command::new("hc")
+        .args(["label", &terminal])
+        .arg(format!("kanban.card={card}"))
+        .arg(format!("kanban.board={board_id}"))
+        .output()
+        .map_err(|e| format!("hc: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(true)
+}
+
 /// Корень, где `kanban init` кладёт `.kanban`: main-checkout (D22) или cwd вне git.
 pub fn project_root(cwd: &Path) -> PathBuf {
     discover::project_root(cwd)
