@@ -1,2 +1,4 @@
 target/
 .kanban
+.claude/worktrees/
+.claude/settings.local.json
