@@ -41,9 +41,11 @@
 | D26 | Валидация мутации: отдельный валидатор на каждую мутацию, параллельно, на снимке задачи. Ответ клиенту — только после проверки и записи. Писатель применяет мутацию, если `version` задачи не изменилась; иначе проверка повторяется. | чат |
 | D28 | `/rtask` и `/rmerge-train` удаляются. Остаются `/task` и `/merge-train`, переписанные под новый kanban. Кнопка «Взять» в mod всегда вызывает `/task <id>` (OQ11). | ревью |
 | D29 | Skills `/task` и `/merge-train` лежат в репо `~/code/kanban` (`skills/`). В `~/.claude/skills/` — симлинки на них. Поведение под проект описывается в карточке или в `.kanban` (OQ11). | ревью |
-| D30 | Вьюер — GUI на GPUI (Zed Industries), не TUI. Заменяет `kanban-tui` (OQ12). | ревью |
+| D30 | Вьюер — mod herdr-app (`herdr-mod/`) в отдельной вкладке, не TUI и не отдельный GUI. Заменяет `kanban-tui`. Пересмотрено 2026-11-16: было «отдельный crate `kanban-gui` на GPUI» (gui-1 → divergence, gui-2). Claude Code mod остаётся (OQ12). | чат |
 | D27 | Глобальная валидация всей доски — только шагом merge-train. Ошибки получает агент merge-train: исправляет на месте или заводит карточку (OQ10). | чат |
 | D31 | Доска, чьи `repos` лежат вне её `folder` (мета-доска), объявляется в `discovery.include` глобального конфига. Такой `.kanban` грузится при любом cwd и попадает в выдачу, если корень cwd лежит в `folder` или в `repos.*.path`. Нет файла или копия — предупреждение (core-3, migr-3). | чат |
+| D33 | Связь «карточка ↔ агент» — метки терминала herdr-core. `kanban take` при `$HC_TERMINAL_ID` вызывает `hc label $HC_TERMINAL_ID kanban.card=<id> kanban.board=<board_id>`. Схема БД не меняется. Метку никто не снимает: связь живёт столько же, сколько терминал. Mod читает метки через `terminals()` (cli-3, OQ12). | чат |
+| D34 | Mod herdr-app лежит в репо (`herdr-mod/`), в `~/.config/herdr-app/mods/kanban` — симлинк, как skills в D29. | чат |
 | D32 | `default` поля применяется не только в `add`: у карточек без ключа поля с `default` демон дозаполняет значение при первом обращении к доске после старта или смены набора `default` в `.kanban` (и после `import`). Ключ с явным `null` не трогается. Событие — одно на поле: `op = backfill`, `task_id` NULL, `actor = kanband`, `new = {value, tasks}`. Иначе новое поле с `default` невидимо для фильтра `--field` и для skills, читающих `repo` карточки. | чат |
 
 ## Tech Stack
@@ -208,9 +210,9 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
   crates/kanban-core/          # модель, переходы, инварианты, конфиг (D11), SQL-миграции
   crates/kanband/              # демон: HTTP на Unix socket, long-poll /events
   crates/kanban/               # CLI
-  crates/kanban-gui/           # вьюер на GPUI (D30)
   skills/task/, skills/merge-train/   # D29, симлинки в ~/.claude/skills/
   mod/                         # Claude Code plugin: .claude-plugin/, hooks/, types/
+  herdr-mod/                   # mod herdr-app: доска во вкладке (D30, D34)
 ```
 
 ## Миграция потребителей
@@ -221,8 +223,8 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
 | `repka/scripts/kanban.py` | удалён вместе с `kanban_validate.py` и `repos.json`; проверка refs — валидатор `repka/scripts/check_kanban_refs.py` (migr-3) |
 | `repka-back-fastapi/scripts/docs_status.py` | `validate_kanban` уходит в ядро; проверка refs — валидатор доски (OQ5) |
 | `.pre-commit-config.yaml:150`, `justfile:900` | проверка kanban-части убирается или читает дамп |
-| `docs/kanban/index.html` ×2 | удалены (migr-2, migr-3); вьюер — mod и `kanban-gui` |
-| `~/code/kanban-tui/tui.py` | заменяется `kanban-gui` на GPUI (D30) |
+| `docs/kanban/index.html` ×2 | удалены (migr-2, migr-3); вьюер — Claude Code mod и mod herdr-app |
+| `~/code/kanban-tui/tui.py` | заменяется mod herdr-app (D30) |
 | `/task` (`repka-back-fastapi/.claude/commands/task.md`) | вызовы `uv run python scripts/kanban.py` → `kanban` |
 | `/merge-train` | + шаги `kanban validate` → исправление или карточка → `kanban export --commit` |
 | `~/.claude/skills/rtask/SKILL.md` | удалён (D28, migr-3); логика двух реп — режим пары `/task` + `repos` в `repka/.kanban`, шаги фронта — `repka-front/.claude/kanban-procedure.md` |
@@ -338,8 +340,12 @@ Decision: GPUI (D30), см. OQ12.
 - ⚠️ `repka-back-fastapi/.claude/commands/task.md` и `merge-train.md` носят те же имена,
   что и глобальные skills. Их нужно удалить при миграции, иначе в проекте будет два `/task`.
 
-**OQ12. Вьюер на GPUI.** Decision: D30. GPUI — pre-1.0, Linux X11 и Wayland.
-Компоненты — `gpui-kit` (longbridge). Crate `crates/kanban-gui/`.
+**OQ12. Вьюер.** Decision: D30, D33, D34. Mod herdr-app (JS, `gpui-kit`, API в
+`~/.config/herdr-app/herdr.d.ts`) открывается через `tab.new {mod}`. Колонки по статусу.
+На карточке — агент из `terminals()` с меткой `kanban.card` и его `status`.
+Данные: `watchFolder(~/.local/share/kanban)` → `exec("kanban", ["list", "--json"])`.
+«Открыть агента» → `agent.focus`. «Запустить» → `tab.new {argv: ["claude"], task: "/task <id>", folder}`.
+Проверка: `herdr-app check herdr-mod/`, `herdr-app shot`.
 
 **OQ8. Запуск демона.**
 Decision: D25. Mod запускает демон тем же путём: `$.process.run(["kanban", "daemon", "ensure"])`
