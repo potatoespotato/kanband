@@ -497,3 +497,52 @@ fn take_labels_herdr_terminal() {
     }
     assert_eq!(calls_text(), "", "reset/done hc не вызывают");
 }
+
+/// mod herdr (gui-2): `boards --json` отдаёт `fields` доски; `unblock --id` снимает метку с одной карточки.
+#[test]
+fn boards_json_fields_and_unblock_one_card() {
+    let w = World::new();
+    let proj = w.dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let text = format!(
+        "board_id: b-1\nfolder: {}\nstorage: {}\nfields:\n  layer: {{ default: \"\", choices: [\"\", core] }}\n  severity: {{ nullable: true, choices: [HIGH, LOW] }}\n",
+        proj.display(),
+        w.dir.path().join("k.db").display()
+    );
+    std::fs::write(proj.join(".kanban"), text).unwrap();
+
+    let boards: serde_json::Value =
+        serde_json::from_str(&w.ok(&proj, &["boards", "--json"])).unwrap();
+    assert_eq!(
+        boards[0]["fields"],
+        serde_json::json!([
+            { "name": "layer", "default": "", "nullable": false, "required": false, "editable": true, "choices": ["", "core"] },
+            { "name": "severity", "default": null, "nullable": true, "required": false, "editable": true, "choices": ["HIGH", "LOW"] }
+        ])
+    );
+
+    let fixture = w.dir.path().join("fixture.json");
+    std::fs::write(&fixture, FIXTURE).unwrap();
+    w.ok(&proj, &["import", fixture.to_str().unwrap()]);
+    w.ok(
+        &proj,
+        &[
+            "add",
+            "--domain",
+            "c",
+            "--title",
+            "third",
+            "--blocked-by",
+            "c-1",
+        ],
+    );
+    assert_eq!(
+        w.ok(&proj, &["unblock", "c-1", "--id", "c-2"]).trim(),
+        "unblock c-2 from c-1"
+    );
+    let show = |id: &str| -> serde_json::Value {
+        serde_json::from_str(&w.ok(&proj, &["show", id])).unwrap()
+    };
+    assert_eq!(show("c-2")["blocked_by"], serde_json::json!([]));
+    assert_eq!(show("c-3")["blocked_by"], serde_json::json!(["c-1"]));
+}

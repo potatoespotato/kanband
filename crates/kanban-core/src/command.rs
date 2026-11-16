@@ -33,8 +33,11 @@ pub enum Command {
         id: String,
         label: String,
     },
+    /// Без `id` — метка снимается со всех карточек; с `id` — только с этой.
     Unblock {
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     AcceptanceAdd {
         id: String,
