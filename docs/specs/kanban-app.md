@@ -45,7 +45,7 @@
 | D27 | Глобальная валидация всей доски — только шагом merge-train. Ошибки получает агент merge-train: исправляет на месте или заводит карточку (OQ10). | чат |
 | D31 | Доска, чьи `repos` лежат вне её `folder` (мета-доска), объявляется в `discovery.include` глобального конфига. Такой `.kanban` грузится при любом cwd и попадает в выдачу, если корень cwd лежит в `folder` или в `repos.*.path`. Нет файла или копия — предупреждение (core-3, migr-3). | чат |
 | D33 | Связь «карточка ↔ агент» — метки терминала herdr-core. `kanban take` при `$HC_TERMINAL_ID` вызывает `hc label $HC_TERMINAL_ID kanban.card=<id> kanban.board=<board_id>`. Схема БД не меняется. Метку никто не снимает: связь живёт столько же, сколько терминал. Mod читает метки через `terminals()` (cli-3, OQ12). | чат |
-| D34 | Mod herdr-app лежит в репо (`herdr-mod/`), в `~/.config/herdr-app/mods/kanban` — симлинк, как skills в D29. | чат |
+| D34 | Mod herdr-app лежит в репо (`herdr-mod/`), в `~/.config/herdr-app/mods/kanban` — симлинк, как skills в D29. Окно не следит за файлами за симлинком: после правки mod — пересоздать симлинк (gui-2). `kanban` для mod — симлинк `~/.local/bin/kanban`: `exec` берёт login-окружение без `~/.zshrc`. | чат |
 | D32 | `default` поля применяется не только в `add`: у карточек без ключа поля с `default` демон дозаполняет значение при первом обращении к доске после старта или смены набора `default` в `.kanban` (и после `import`). Ключ с явным `null` не трогается. Событие — одно на поле: `op = backfill`, `task_id` NULL, `actor = kanband`, `new = {value, tasks}`. Иначе новое поле с `default` невидимо для фильтра `--field` и для skills, читающих `repo` карточки. | чат |
 
 ## Tech Stack
@@ -346,6 +346,14 @@ Decision: GPUI (D30), см. OQ12.
 Данные: `watchFolder(~/.local/share/kanban)` → `exec("kanban", ["list", "--json"])`.
 «Открыть агента» → `agent.focus`. «Запустить» → `tab.new {argv: ["claude"], task: "/task <id>", folder}`.
 Проверка: `herdr-app check herdr-mod/`, `herdr-app shot`.
+Доска — по папке space, где открыта вкладка (`panes()` → `mod == "kanban"` → space); несколько
+досок — переключатель в шапке. Запасной опрос — 10 с. Тесты чистой логики: `bun test herdr-mod`.
+Установка:
+```bash
+ln -sfn ~/code/kanban/herdr-mod ~/.config/herdr-app/mods/kanban
+ln -sfn ~/code/kanban/target/release/kanban ~/.local/bin/kanban
+herdr-app do tab.new '{"mod":"kanban","name":"kanban"}'
+```
 
 **OQ8. Запуск демона.**
 Decision: D25. Mod запускает демон тем же путём: `$.process.run(["kanban", "daemon", "ensure"])`
