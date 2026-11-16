@@ -342,15 +342,23 @@ Decision: GPUI (D30), см. OQ12.
 
 **OQ12. Вьюер.** Decision: D30, D33, D34. Mod herdr-app (JS, `gpui-kit`, API в
 `~/.config/herdr-app/herdr.d.ts`) открывается через `tab.new {mod}`. Колонки по статусу.
+Колонка — виртуальный `list` (`gpui-kit`): рисуются только видимые карточки (доска repka — 1212 карточек).
 На карточке — агент из `terminals()` с меткой `kanban.card` и его `status`.
-Данные: `watchFolder(~/.local/share/kanban)` → `exec("kanban", ["list", "--json"])`.
+Данные: `watchFolder(<папка storage>)` → `exec("kanban", ["list", "--json"])`. В папке лежат базы
+нескольких досок: перезагрузка — только если в пачке путей есть файл базы этой доски, его `-wal`/`-shm`
+или корень папки (`dbChanged`).
 «Открыть агента» → `agent.focus`. «Запустить» → `tab.new {argv: ["claude"], task: "/task <id>", folder}`.
-Клик раскрывает карточку на месте. В ней: «Править» (title, note, поля доски из `fields` →
+Клик открывает карточку в модалке: копия mod в оверлее (`openOverlay {kind: "dialog", props: {card, board}}`).
+Строка `list` не держит обработчики и поля ввода, поэтому карточка не раскрывается в колонке.
+Копия грузит только переданную доску и сама следит за её базой. Esc отменяет правку, иначе закрывает модалку.
+В модалке: «Править» (title, note, поля доски из `fields` →
 `kanban edit`, «Сохранить»/«Отмена»/Esc), переходы (todo: take/diverge; in_progress: reset/diverge;
 to_merge: unready/reset; `done` — из любого статуса вторым кликом, core-4 → divergence),
 «+ критерий» (`acceptance-add`), «+ блокер» (`block`), ✕ у блокера (`unblock <label> --id <card>`).
 Для mod CLI отдаёт `fields` в `boards --json`. ⚠️ `unblock --id` требует демона той же сборки:
 старый демон поле `id` игнорирует и снимает метку со всех карточек — после обновления перезапустить `kanband`.
+Вид — форма paper-md (радиус 2, рамка 1.5, подписи в верхнем регистре, шрифты Anka/Coder и
+Annotation Mono Comic Cyrillic, `FONT_SCALE`), цвета — тема herdr.
 Проверка: `herdr-app check herdr-mod/`, `herdr-app shot`.
 Доска — по папке space, где открыта вкладка (`panes()` → `mod == "kanban"` → space); несколько
 досок — переключатель в шапке. Запасной опрос — 10 с. Тесты чистой логики: `bun test herdr-mod`.
