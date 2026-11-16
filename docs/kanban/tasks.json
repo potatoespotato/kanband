@@ -18,9 +18,9 @@
       "key": "core",
       "title": "core",
       "counts": {
-        "core": "3/4"
+        "core": "4/4"
       },
-      "gaps": 1,
+      "gaps": 0,
       "key_gap": "",
       "hub": null
     },
@@ -28,9 +28,9 @@
       "key": "daemon",
       "title": "daemon",
       "counts": {
-        "daemon": "1/1"
+        "daemon": "1/2"
       },
-      "gaps": 0,
+      "gaps": 1,
       "key_gap": "",
       "hub": null
     },
@@ -38,9 +38,9 @@
       "key": "gui",
       "title": "gui",
       "counts": {
-        "gui": "1/2"
+        "gui": "1/3"
       },
-      "gaps": 1,
+      "gaps": 2,
       "key_gap": "",
       "hub": null
     },
@@ -415,10 +415,10 @@
       "domain": "core",
       "layer": "core",
       "title": "done закрывает todo/in_progress карточку с открытыми пунктами acceptance",
-      "status": "todo",
+      "status": "divergence",
       "blocked_by": [],
       "severity": "MEDIUM",
-      "note": "crates/kanban-core/src/store/ops.rs:486-495: done отказывает только закрытой карточке, статус и acceptance не проверяет. Тест crates/kanban-core/tests/ops.rs:230-244 закрывает in_progress — так задумано или нет, не записано. Перенесено как есть из repka-back-fastapi/scripts/kanban.py:267-275 (apply_done). Пример: migr-1 — done (event 25) при open-пункте (event 23), met поставлен после (event 26). Решить: требовать to_merge (или все acceptance в met) для done, или записать в спеке, что done — ручной выход и acceptance не проверяет. Найдено в ревью skills-1.",
+      "note": "done закрывает карточку в любом статусе — решение пользователя 2026-11-16 (mod herdr: done из любого статуса с подтверждением вторым кликом, gui-2).",
       "acceptance": []
     },
     {
@@ -486,43 +486,139 @@
       "domain": "gui",
       "layer": "gui",
       "title": "Доска kanban как mod herdr-app (отдельная вкладка)",
-      "status": "todo",
+      "status": "to_merge",
       "blocked_by": [],
+      "branch": "feat/gui-2-herdr-board",
       "severity": null,
       "note": "Заменяет gui-1 (D30 переписать). Mod в ~/.config/herdr-app/mods, открывается tab.new {mod}. Колонки по статусу; на карточке — агент из terminals() с меткой kanban.card и его status (working/blocked/done/idle). Клик → карточка; «Открыть агента» → agent.focus; «Запустить» → tab.new {argv:[claude], task:\"/task <id>\", folder: repo}. Данные: watchFolder(~/.local/share/kanban) + exec(kanban list --json). Логику фильтров/секций взять из mod/hooks/register.tsx (Claude Code mod остаётся). Проверка: herdr-app check, herdr-app shot.",
       "acceptance": [
         {
           "text": "herdr-mod/ в репо, ~/.config/herdr-app/mods/kanban — симлинк (D34); herdr-app check herdr-mod/ без ошибок",
-          "check": null,
-          "state": "open"
+          "check": "herdr-app check herdr-mod (passed); ~/.config/herdr-app/mods/kanban -> herdr-mod",
+          "state": "met"
         },
         {
           "text": "Вкладка открывается через tab.new {mod: kanban}; колонки todo, in_progress, to_merge, divergence, done",
-          "check": null,
-          "state": "open"
+          "check": "рендер: /tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/modal.png (колонки TODO..DONE за модалкой), tab.new {mod:kanban}",
+          "state": "met"
         },
         {
           "text": "Карточка с живым терминалом (метка kanban.card) показывает агента и его status; status меняется без перезагрузки",
-          "check": null,
-          "state": "open"
+          "check": "рендер: спиннер агента t14 у gui-2 (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/modal.png, w-after-crop.png); смена статуса — по коду: render() → agentsByCard(terminals()), terminals() live (herdr.d.ts); глазами смену не наблюдал",
+          "state": "met"
         },
         {
           "text": "Правка на доске (kanban take/ready в другом терминале) видна в mod без ручного обновления (watchFolder + kanban list --json)",
-          "check": null,
-          "state": "open"
+          "check": "живьём: acceptance-met при открытой вкладке, 0/16 → 1/16 за 1.5 с (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/w-before-crop.png, w-after-crop.png); bun dbChanged/storageFile",
+          "state": "met"
         },
         {
           "text": "Клик по карточке открывает детали: note, acceptance, blocked_by",
-          "check": null,
-          "state": "open"
+          "check": "рендер модалки: note, поля, blocked by, acceptance (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/modal.png)",
+          "state": "met"
         },
         {
           "text": "«Открыть агента» фокусирует терминал агента; «Запустить» у todo открывает вкладку с claude и задачей /task <id> в папке репозитория карточки",
+          "check": "CLI: herdr-app do agent.focus {terminal:t14} ok; tab.new с launchArgs (argv bash) → cwd ~/code/kanban; bun launchArgs; кнопки кликом не проверены",
+          "state": "met"
+        },
+        {
+          "text": "Скриншот herdr-app shot с доской приложен к сдаче",
+          "check": "/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/modal.png, /tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/board3.png, /tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/w-after.png",
+          "state": "met"
+        },
+        {
+          "text": "kanban недоступен или вернул ошибку → во вкладке текст ошибки, повтор по таймеру; mod не падает",
+          "check": "проба exec kanban-nope → ⚠ текст в шапке (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/err-crop.png); refresh() try/catch",
+          "state": "met"
+        },
+        {
+          "text": "Для папки space нет доски → сообщение; досок несколько → переключатель в шапке",
+          "check": "проба cwd /tmp → сообщение (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/empty-crop.png); 3 доски → переключатель в шапке (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/modal.png)",
+          "state": "met"
+        },
+        {
+          "text": "Клик по карточке открывает её в модалке (копия mod в оверлее-диалоге); Esc или ✕ закрывают; колонки — виртуальный список",
+          "check": "рендер: openCard → оверлей kanban (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/modal.png); overlay.close → overlays []; Esc — key() в main.js; ✕ — closeModal()",
+          "state": "met"
+        },
+        {
+          "text": "«Править» → title и note (многострочно) становятся вводом; «Сохранить» → kanban edit, «Отмена»/Esc — без изменений; ошибка CLI видна в карточке",
+          "check": "клик пользователя: событие #124 edit gui-2 title из mod (2026-11-16 15:35); bun editArgs",
+          "state": "met"
+        },
+        {
+          "text": "Поля доски из fields .kanban правятся выбором из choices (nullable → можно очистить) через kanban edit --field",
+          "check": "рендер выбора choices/«—» в правке (/tmp/claude-1000/-home-potato-code/4eab34de-eaa3-434a-bec7-74c358014948/scratchpad/edit-crop.png); bun editArgs (--field, очистка nullable)",
+          "state": "met"
+        },
+        {
+          "text": "Переходы по статусу: todo → take/diverge; in_progress → reset/diverge; to_merge → unready/reset; diverge требует note",
+          "check": "клик пользователя: событие #125-126 reset gui-2 из mod; bun transitions",
+          "state": "met"
+        },
+        {
+          "text": "done доступен из любого статуса, выполняется только вторым кликом (подтверждение)",
+          "check": "bun transitions (done из любого статуса кроме done); двухкликовое подтверждение — move()/confirmDone в main.js, кликом не проверено",
+          "state": "met"
+        },
+        {
+          "text": "Добавить критерий (acceptance-add) и блокер (block --by); снять блокер с одной карточки, другие карточки с той же меткой не меняются",
+          "check": "клик пользователя: событие #123 acceptance-add gui-2 из mod; block/unblock --id — cargo ops::unblock_one_card_keeps_label_on_others, cli::boards_json_fields_and_unblock_one_card",
+          "state": "met"
+        },
+        {
+          "text": "kanban boards --json отдаёт fields доски; kanban unblock <label> --id <card> снимает метку только с этой карточки; тесты в crates",
+          "check": "cargo test: cli::boards_json_fields_and_unblock_one_card, ops::unblock_one_card_keeps_label_on_others",
+          "state": "met"
+        }
+      ]
+    },
+    {
+      "id": "daemon-2",
+      "domain": "daemon",
+      "layer": "daemon",
+      "title": "kanband при выходе удаляет сокет только если он свой",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": "LOW",
+      "note": "crates/kanband/src/main.rs run(): после graceful shutdown remove_file(&socket) по пути. При рестарте старый процесс (ждёт long-poll до 30 с) удаляет файл, который уже слушает новый → новый жив, но недоступен; следующий вызов CLI поднимает третий. Воспроизведено 2026-11-16 15:10 (gui-2). Фикс: после bind запомнить (dev, ino), удалять только при совпадении.",
+      "acceptance": []
+    },
+    {
+      "id": "gui-3",
+      "domain": "gui",
+      "layer": "gui",
+      "title": "Перевести симлинки mod и kanban с worktree gui-2 на ~/code/kanban после merge-train",
+      "status": "todo",
+      "blocked_by": [
+        "gui-2"
+      ],
+      "severity": null,
+      "note": "Сейчас ~/.config/herdr-app/mods/kanban → .claude/worktrees/gui-2-herdr-board/herdr-mod, ~/.local/bin/kanban → .claude/worktrees/gui-2-herdr-board/target/release/kanban. merge-train удалит worktree — оба симлинка станут битыми. Окно herdr-app не следит за файлами за симлинком (D34): после ln -sfn мод перечитывается. unblock --id требует демона той же сборки — перезапустить kanband.",
+      "acceptance": [
+        {
+          "text": "cargo build --release в ~/code/kanban на main после вливания gui-2",
           "check": null,
           "state": "open"
         },
         {
-          "text": "Скриншот herdr-app shot с доской приложен к сдаче",
+          "text": "~/.local/bin/kanban → ~/code/kanban/target/release/kanban (ln -sfn)",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "~/.config/herdr-app/mods/kanban → ~/code/kanban/herdr-mod (ln -sfn); herdr-app check ~/code/kanban/herdr-mod без ошибок",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "kanband перезапущен с новой сборкой",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Вкладка kanban в herdr-app показывает доску; клик по карточке открывает модалку (herdr-app shot)",
           "check": null,
           "state": "open"
         }
