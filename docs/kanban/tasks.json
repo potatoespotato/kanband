@@ -8,7 +8,7 @@
       "key": "cli",
       "title": "cli",
       "counts": {
-        "cli": "1/2"
+        "cli": "2/3"
       },
       "gaps": 1,
       "key_gap": "",
@@ -38,7 +38,7 @@
       "key": "gui",
       "title": "gui",
       "counts": {
-        "gui": "0/1"
+        "gui": "1/2"
       },
       "gaps": 1,
       "key_gap": "",
@@ -140,7 +140,48 @@
       "blocked_by": [],
       "severity": "HIGH",
       "note": "claude --plugin-dir ~/code/kanban/mod из ~/code/kanban. Alias kanban в shell указывает на старый TUI — mod вызывает бинарник напрямую, но для ручной проверки нужен абсолютный путь или migr-4.",
-      "acceptance": []
+      "acceptance": [
+        {
+          "text": "claude --plugin-dir ~/code/kanban/mod из ~/code/kanban: сайдбар «Kanban» открывается сам и показывает задачи доски",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Фильтр по статусу, вкладки доменов и сортировка меняют список на живых данных",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Карточка задачи показывает note и acceptance",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "«Взять» запускает /task <id>, карточка становится in_progress",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Изменение доски через CLI (kanban take/reset) видно в сайдбаре без перезапуска",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "/clear → /kanban: доска найдена снова, kanban boards вызван один раз",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Папка без .kanban: /kanban отвечает «доска не найдена», сайдбар не открывается, ошибок нет",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "kanban_bin указывает на несуществующий файл: ошибка видна в панели, mod не молчит",
+          "check": null,
+          "state": "open"
+        }
+      ]
     },
     {
       "id": "skills-1",
@@ -352,10 +393,10 @@
       "domain": "gui",
       "layer": "gui",
       "title": "kanban-gui на GPUI (D30), замена kanban-tui",
-      "status": "todo",
+      "status": "divergence",
       "blocked_by": [],
       "severity": null,
-      "note": "GPUI pre-1.0, Linux X11/Wayland, компоненты gpui-kit (longbridge). Read-only клиент демона.",
+      "note": "Заменён gui-2: доска как mod herdr-app (тоже GPUI). Решение пользователя 2026-11-16.",
       "acceptance": []
     },
     {
@@ -401,6 +442,91 @@
       "severity": null,
       "note": "Коммит 192bf637a, worktree ~/gitlab-biocad/repka-front/.claude/worktrees/migr-3-meta-board. До мержа /task по front-карточке мета-доски не найдёт procedure. Найдено в migr-3. | Влито: repka-front 387e97025 (feat/front-admin), ветка и worktree убраны.",
       "acceptance": []
+    },
+    {
+      "id": "cli-3",
+      "domain": "cli",
+      "layer": "cli",
+      "title": "kanban take ставит метку hc на терминал агента",
+      "status": "done",
+      "blocked_by": [],
+      "branch": "feat/cli-3-hc-label",
+      "severity": null,
+      "note": "При $HC_TERMINAL_ID take вызывает `hc label $HC_TERMINAL_ID kanban.card=<id> kanban.board=<board_id>`. Метку не снимают (ни ready, ни done, ни reset). Связь живёт столько же, сколько терминал. Нужна для gui-2.",
+      "acceptance": [
+        {
+          "text": "При заданном $HC_TERMINAL_ID take ставит на терминал метки kanban.card=<id> и kanban.board=<board_id>; hc get показывает обе",
+          "check": "crates/kanban/tests/cli.rs::take_labels_herdr_terminal",
+          "state": "met"
+        },
+        {
+          "text": "Без $HC_TERMINAL_ID take работает как раньше и не вызывает hc",
+          "check": "crates/kanban/tests/cli.rs::take_labels_herdr_terminal",
+          "state": "met"
+        },
+        {
+          "text": "Ошибка hc (нет бинарника, core недоступен) не валит take: переход записан, в stderr предупреждение",
+          "check": "crates/kanban/tests/cli.rs::take_labels_herdr_terminal",
+          "state": "met"
+        },
+        {
+          "text": "ready, done и reset метку не трогают (D33)",
+          "check": "crates/kanban/tests/cli.rs::take_labels_herdr_terminal",
+          "state": "met"
+        },
+        {
+          "text": "Тест на ветку с HC_TERMINAL_ID и на ветку без него; cargo test и clippy зелёные",
+          "check": "cargo test -p kanban; cargo clippy --workspace --all-targets -- -D warnings",
+          "state": "met"
+        }
+      ]
+    },
+    {
+      "id": "gui-2",
+      "domain": "gui",
+      "layer": "gui",
+      "title": "Доска kanban как mod herdr-app (отдельная вкладка)",
+      "status": "todo",
+      "blocked_by": [],
+      "severity": null,
+      "note": "Заменяет gui-1 (D30 переписать). Mod в ~/.config/herdr-app/mods, открывается tab.new {mod}. Колонки по статусу; на карточке — агент из terminals() с меткой kanban.card и его status (working/blocked/done/idle). Клик → карточка; «Открыть агента» → agent.focus; «Запустить» → tab.new {argv:[claude], task:\"/task <id>\", folder: repo}. Данные: watchFolder(~/.local/share/kanban) + exec(kanban list --json). Логику фильтров/секций взять из mod/hooks/register.tsx (Claude Code mod остаётся). Проверка: herdr-app check, herdr-app shot.",
+      "acceptance": [
+        {
+          "text": "herdr-mod/ в репо, ~/.config/herdr-app/mods/kanban — симлинк (D34); herdr-app check herdr-mod/ без ошибок",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Вкладка открывается через tab.new {mod: kanban}; колонки todo, in_progress, to_merge, divergence, done",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Карточка с живым терминалом (метка kanban.card) показывает агента и его status; status меняется без перезагрузки",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Правка на доске (kanban take/ready в другом терминале) видна в mod без ручного обновления (watchFolder + kanban list --json)",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Клик по карточке открывает детали: note, acceptance, blocked_by",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "«Открыть агента» фокусирует терминал агента; «Запустить» у todo открывает вкладку с claude и задачей /task <id> в папке репозитория карточки",
+          "check": null,
+          "state": "open"
+        },
+        {
+          "text": "Скриншот herdr-app shot с доской приложен к сдаче",
+          "check": null,
+          "state": "open"
+        }
+      ]
     }
   ]
 }
