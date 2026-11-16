@@ -95,6 +95,40 @@ export function launchArgs(board, task) {
   };
 }
 
+/**
+ * Переходы, которые mod предлагает по статусу (gui-2). `done` — из любого статуса,
+ * его подтверждает второй клик (решение пользователя 2026-11-16, core-4 → divergence).
+ */
+export function transitions(status) {
+  const by = {
+    todo: ["take", "diverge"],
+    in_progress: ["reset", "diverge"],
+    to_merge: ["unready", "reset"],
+  };
+  return [...(by[status] ?? []), ...(status === "done" ? [] : ["done"])];
+}
+
+/** Значение поля доски в черновике: `null` у nullable — пустая строка для CLI (`''` → null). */
+function fieldArg(value) {
+  return value == null ? "" : String(value);
+}
+
+/**
+ * Аргументы `kanban edit` из черновика: только изменённое. null — менять нечего.
+ * draft: {title, note, fields: {name: value}}; fields — из `boards --json`.
+ */
+export function editArgs(task, draft, fields) {
+  const args = [];
+  if (draft.title.trim() && draft.title !== task.title) args.push("--title", draft.title);
+  if (draft.note !== (task.note ?? "")) args.push("--note", draft.note);
+  for (const f of fields ?? []) {
+    if (!f.editable || !(f.name in (draft.fields ?? {}))) continue;
+    const next = draft.fields[f.name];
+    if ((next ?? null) !== (task[f.name] ?? null)) args.push("--field", `${f.name}=${fieldArg(next)}`);
+  }
+  return args.length ? ["edit", task.id, ...args] : null;
+}
+
 /** Короткий текст ошибки `exec` для шапки. */
 export function execError(what, result) {
   const text = (result?.stderr || result?.stdout || "").trim().split("\n").slice(-1)[0];

@@ -3,12 +3,14 @@ import { describe, expect, test } from "bun:test";
 import {
   agentsByCard,
   columns,
+  editArgs,
   execError,
   hostSpaces,
   launchArgs,
   mergeBoards,
   repoFolder,
   storageDir,
+  transitions,
 } from "./board.js";
 
 const BOARD = {
@@ -129,6 +131,50 @@ test("launchArgs opens claude with /task in the board's space and the card's rep
     argv: ["claude"],
     task: "/task a-1",
     focus: true,
+  });
+});
+
+describe("transitions", () => {
+  test("offers moves by status and done from any open status", () => {
+    expect(transitions("todo")).toEqual(["take", "diverge", "done"]);
+    expect(transitions("in_progress")).toEqual(["reset", "diverge", "done"]);
+    expect(transitions("to_merge")).toEqual(["unready", "reset", "done"]);
+    expect(transitions("divergence")).toEqual(["done"]);
+  });
+
+  test("offers nothing for a done card", () => {
+    expect(transitions("done")).toEqual([]);
+  });
+});
+
+describe("editArgs", () => {
+  const task = { id: "a-1", title: "Old", note: "n", layer: "core", severity: "HIGH" };
+  const fields = [
+    { name: "layer", editable: true, nullable: false, choices: ["", "core", "cli"] },
+    { name: "severity", editable: true, nullable: true, choices: ["HIGH", "LOW"] },
+    { name: "repo", editable: false, nullable: false, choices: null },
+  ];
+  const draft = (over) => ({ title: "Old", note: "n", fields: { layer: "core", severity: "HIGH", repo: "x" }, ...over });
+
+  test("returns null when nothing changed", () => {
+    expect(editArgs(task, draft({}), fields)).toBeNull();
+  });
+
+  test("passes only changed title, note and fields", () => {
+    const d = draft({ title: "New", note: "line1\nline2", fields: { layer: "cli", severity: "HIGH" } });
+    expect(editArgs(task, d, fields)).toEqual(["edit", "a-1", "--title", "New", "--note", "line1\nline2", "--field", "layer=cli"]);
+  });
+
+  test("clears a nullable field with an empty value", () => {
+    expect(editArgs(task, draft({ fields: { severity: null } }), fields)).toEqual(["edit", "a-1", "--field", "severity="]);
+  });
+
+  test("ignores a blank title and fields that are not editable", () => {
+    expect(editArgs(task, draft({ title: "  ", fields: { repo: "y" } }), fields)).toBeNull();
+  });
+
+  test("treats a missing note as empty", () => {
+    expect(editArgs({ id: "a-2", title: "T" }, { title: "T", note: "", fields: {} }, [])).toBeNull();
   });
 });
 

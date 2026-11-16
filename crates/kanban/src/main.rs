@@ -56,8 +56,12 @@ enum Cmd {
         #[arg(long = "by")]
         label: String,
     },
-    /// Снять метку из blocked_by всех карточек.
-    Unblock { label: String },
+    /// Снять метку из blocked_by всех карточек; с --id — только с этой карточки.
+    Unblock {
+        label: String,
+        #[arg(long)]
+        id: Option<String>,
+    },
     /// Добавить критерии готовности.
     AcceptanceAdd {
         id: String,
@@ -193,6 +197,24 @@ fn json_map(pairs: Vec<(String, String)>) -> Map<String, Value> {
         .collect()
 }
 
+/// `fields` доски для клиентов без парсера YAML (mod herdr, gui-2), в порядке объявления.
+fn fields_json(schema: &kanban_core::config::FieldSchema) -> Result<Value, String> {
+    let specs = schema.specs().map_err(|e| e.to_string())?;
+    Ok(specs
+        .into_iter()
+        .map(|(name, s)| {
+            serde_json::json!({
+                "name": name,
+                "default": s.default,
+                "nullable": s.nullable,
+                "required": s.required,
+                "editable": s.editable,
+                "choices": s.choices,
+            })
+        })
+        .collect())
+}
+
 #[derive(Subcommand)]
 enum DaemonAction {
     /// Запустить, если не отвечает.
@@ -301,7 +323,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Cmd::Done { id } => ctx.mutate(Command::Done { id }),
         Cmd::Diverge { id, note } => ctx.mutate(Command::Diverge { id, note }),
         Cmd::Block { id, label } => ctx.mutate(Command::Block { id, label }),
-        Cmd::Unblock { label } => ctx.mutate(Command::Unblock { label }),
+        Cmd::Unblock { label, id } => ctx.mutate(Command::Unblock { label, id }),
         Cmd::AcceptanceAdd { id, texts } => ctx.mutate(Command::AcceptanceAdd { id, texts }),
         Cmd::AcceptanceMet { id, index, check } => {
             ctx.mutate(Command::AcceptanceMet { id, index, check })
@@ -394,19 +416,20 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             action: MetaAction::Edit { set },
         } => ctx.mutate(Command::MetaEdit { set: json_map(set) }),
         Cmd::Boards { json: true } => {
-            let boards: Vec<Value> = env::boards(&ctx.cwd)?
+            let boards = env::boards(&ctx.cwd)?
                 .iter()
                 .map(|f| {
-                    serde_json::json!({
+                    Ok(serde_json::json!({
                         "board_id": f.config.board_id,
                         "title": f.config.title,
                         "folder": f.config.folder,
                         "config": f.source,
                         "socket": ctx.client.socket(),
                         "repos": f.config.rules.repos,
-                    })
+                        "fields": fields_json(&f.config.rules.fields)?,
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<Value>, String>>()?;
             println!(
                 "{}",
                 serde_json::to_string(&boards).expect("JSON serializes")

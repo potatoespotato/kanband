@@ -345,6 +345,12 @@ Decision: GPUI (D30), см. OQ12.
 На карточке — агент из `terminals()` с меткой `kanban.card` и его `status`.
 Данные: `watchFolder(~/.local/share/kanban)` → `exec("kanban", ["list", "--json"])`.
 «Открыть агента» → `agent.focus`. «Запустить» → `tab.new {argv: ["claude"], task: "/task <id>", folder}`.
+Клик раскрывает карточку на месте. В ней: «Править» (title, note, поля доски из `fields` →
+`kanban edit`, «Сохранить»/«Отмена»/Esc), переходы (todo: take/diverge; in_progress: reset/diverge;
+to_merge: unready/reset; `done` — из любого статуса вторым кликом, core-4 → divergence),
+«+ критерий» (`acceptance-add`), «+ блокер» (`block`), ✕ у блокера (`unblock <label> --id <card>`).
+Для mod CLI отдаёт `fields` в `boards --json`. ⚠️ `unblock --id` требует демона той же сборки:
+старый демон поле `id` игнорирует и снимает метку со всех карточек — после обновления перезапустить `kanband`.
 Проверка: `herdr-app check herdr-mod/`, `herdr-app shot`.
 Доска — по папке space, где открыта вкладка (`panes()` → `mod == "kanban"` → space); несколько
 досок — переключатель в шапке. Запасной опрос — 10 с. Тесты чистой логики: `bun test herdr-mod`.

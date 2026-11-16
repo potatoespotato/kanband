@@ -377,7 +377,9 @@ fn run(ctx: &mut Ctx<'_>, command: &Command) -> Result<(Op, String)> {
         Command::Done { id } => done(ctx, id).map(|s| (Op::Done, s)),
         Command::Diverge { id, note } => diverge(ctx, rules, id, note).map(|s| (Op::Diverge, s)),
         Command::Block { id, label } => block(ctx, id, label).map(|s| (Op::Block, s)),
-        Command::Unblock { label } => unblock(ctx, label).map(|s| (Op::Unblock, s)),
+        Command::Unblock { label, id } => {
+            unblock(ctx, label, id.as_deref()).map(|s| (Op::Unblock, s))
+        }
         Command::AcceptanceAdd { id, texts } => {
             acceptance_add(ctx, id, texts).map(|s| (Op::AcceptanceAdd, s))
         }
@@ -555,7 +557,21 @@ fn block(ctx: &mut Ctx<'_>, id: &str, label: &str) -> Result<String> {
     Ok(format!("block {id} by {label}"))
 }
 
-fn unblock(ctx: &mut Ctx<'_>, label: &str) -> Result<String> {
+fn unblock(ctx: &mut Ctx<'_>, label: &str, id: Option<&str>) -> Result<String> {
+    if let Some(id) = id {
+        let t = ctx.task(id)?;
+        if !t.blocked_by.iter().any(|b| b == label) {
+            return reject(format!("{id}: не заблокирована меткой '{label}'"));
+        }
+        let kept: Vec<String> = t
+            .blocked_by
+            .iter()
+            .filter(|b| *b != label)
+            .cloned()
+            .collect();
+        ctx.set_blockers(&t, &kept)?;
+        return Ok(format!("unblock {id} from {label}"));
+    }
     if ctx.remove_label(label)? == 0 {
         return reject(format!("'{label}' не встречается ни в одном blocked_by"));
     }

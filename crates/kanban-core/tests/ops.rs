@@ -303,13 +303,42 @@ fn block_and_unblock() {
     b.ok(block("a-2", "epic:users"));
     b.ok(Command::Unblock {
         label: "epic:users".into(),
+        id: None,
     });
     assert!(b.get("a-2").blocked_by.is_empty());
     assert!(
         b.rejected(Command::Unblock {
-            label: "epic:users".into()
+            label: "epic:users".into(),
+            id: None,
         })
         .contains("не встречается")
+    );
+}
+
+#[test]
+fn unblock_one_card_keeps_label_on_others() {
+    let mut b = B::new(vec![
+        task("a-1", Status::Todo),
+        task("a-2", Status::Todo),
+        task("a-3", Status::Todo),
+    ]);
+    for i in ["a-1", "a-2"] {
+        b.ok(Command::Block {
+            id: id(i),
+            label: "a-3".into(),
+        });
+    }
+    let unblock = |i: &str| Command::Unblock {
+        label: "a-3".into(),
+        id: Some(id(i)),
+    };
+    b.ok(unblock("a-1"));
+    assert!(b.get("a-1").blocked_by.is_empty());
+    assert_eq!(b.get("a-2").blocked_by, ["a-3"]);
+    assert!(b.rejected(unblock("a-1")).contains("не заблокирована"));
+    assert_eq!(
+        b.run(unblock("a-9")),
+        Err(KanbanError::NotFound("a-9".into()))
     );
 }
 
