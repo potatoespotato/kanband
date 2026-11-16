@@ -60,6 +60,42 @@ export function byId(a, b) {
   return pa === pb ? na - nb : pa < pb ? -1 : 1;
 }
 
+/** Режимы сортировки колонки и направление по умолчанию: время — новые первыми, severity — HIGH первым. */
+export const SORTS = { domain: "asc", created: "desc", updated: "desc", severity: "desc" };
+export const DEFAULT_SORT = { key: "domain", dir: SORTS.domain };
+
+const SEVERITY = { HIGH: 3, MEDIUM: 2, LOW: 1 };
+
+/** Вес severity: HIGH 3 … LOW 1; пусто и неизвестное — 0. */
+export function severityRank(value) {
+  return SEVERITY[value] ?? 0;
+}
+
+/** Время ISO-8601 в UTC сравнивается как строка; нет времени — самое старое. */
+const SORT_KEY = {
+  domain: (t) => t.domain ?? "",
+  created: (t) => t.created_at ?? "",
+  updated: (t) => t.updated_at ?? "",
+  severity: (t) => severityRank(t.severity),
+};
+
+/** Новый список по режиму `{key, dir}`; при равенстве — по id по возрастанию в любом направлении. */
+export function sortTasks(tasks, sort) {
+  const key = SORT_KEY[sort.key] ?? SORT_KEY.domain;
+  const sign = sort.dir === "desc" ? -1 : 1;
+  return [...tasks].sort((a, b) => {
+    const ka = key(a);
+    const kb = key(b);
+    return ka === kb ? byId(a, b) : (ka < kb ? -1 : 1) * sign;
+  });
+}
+
+/** Клик по режиму: тот же — сменить направление, другой — выбрать с его направлением по умолчанию. */
+export function nextSort(sort, key) {
+  if (sort.key === key) return { key, dir: sort.dir === "asc" ? "desc" : "asc" };
+  return { key, dir: SORTS[key] };
+}
+
 /** Колонки в порядке COLUMNS; неизвестные статусы — в колонку `other`. */
 export function columns(tasks) {
   const out = Object.fromEntries([...COLUMNS, "other"].map((c) => [c, []]));

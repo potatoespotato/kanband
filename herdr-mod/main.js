@@ -10,8 +10,8 @@ import {
 } from "herdr";
 
 import {
-  COLUMNS, agentsByCard, columns, dbChanged, editArgs, execError, hostSpaces, launchArgs, mergeBoards, storageDir, storageFile,
-  transitions,
+  COLUMNS, DEFAULT_SORT, SORTS, agentsByCard, columns, dbChanged, editArgs, execError, hostSpaces, launchArgs, mergeBoards, nextSort,
+  sortTasks, storageDir, storageFile, transitions,
 } from "./board.js";
 
 /** Резервный опрос: watchFolder могут отобрать (herdr.d.ts, watchFolder). */
@@ -27,6 +27,10 @@ const FONT_TEXT = "Annotation Mono Comic Cyrillic";
 /** Модалка карточки: ширина в px, высота — доля окна (OverlaySpec). */
 const MODAL = { width: 760, height: 0.85 };
 const LABEL = { todo: "todo", in_progress: "in progress", to_merge: "to merge", divergence: "divergence", done: "done", other: "прочее" };
+const SORT_LABEL = { domain: "домен", created: "созд", updated: "изм", severity: "sev" };
+/** Полоса severity слева на карточке; LOW и пусто — без полосы. */
+const STRIPE = 4;
+const severityColor = (t, value) => ({ HIGH: t.blocked, MEDIUM: t.ansi3 })[value] ?? null;
 const MOVE = { take: "Взять", reset: "В todo", unready: "Вернуть в работу", diverge: "Divergence…", done: "Done" };
 const PROMPT = {
   diverge: { placeholder: "Причина (note для divergence)", args: (id, v) => ["diverge", id, "--note", v] },
@@ -48,6 +52,8 @@ export default class Kanban extends View {
     this.confirmDone = null;
     this.cardError = null;
     this.busy = false;
+    /** Сортировка по колонке: {key, dir}; нет записи — DEFAULT_SORT. */
+    this.sorts = {};
     this.handle = cx.focus_handle();
     // Копия в оверлее: одна карточка доски, доску передал открывший (props {card, board}).
     const p = checking() ? null : props();
@@ -375,10 +381,12 @@ export default class Kanban extends View {
 
   /** Свёрнутая карточка — строка виртуального списка: без обработчиков и состояния (gpui-kit `list`). */
   row(t, task, agents) {
+    const stripe = severityColor(t, task.severity);
     return div().pb(8).pr(2)
-      .child(v_flex().p(8).rounded(RADIUS).cursor_pointer().bg(t.surface).border(STROKE).border_color(t.border)
+      .child(h_flex().items_stretch().overflow_hidden().rounded(RADIUS).cursor_pointer().bg(t.surface).border(STROKE).border_color(t.border)
         .hover((s) => s.border_color(t.foreground))
-        .child(this.cardHead(t, task, agents, false)));
+        .when(Boolean(stripe), (el) => el.child(div().w(STRIPE).flex_none().self_stretch().bg(stripe)))
+        .child(v_flex().flex_1().min_w(0).p(8).child(this.cardHead(t, task, agents, false))));
   }
 
   /** Модалка: карточка целиком, со скроллом; оверлей задаёт размер, так что высота определена. */
@@ -401,12 +409,30 @@ export default class Kanban extends View {
         .child(this.body(t, task, agents)));
   }
 
-  column(t, key, tasks, agents) {
+  /** Режимы сортировки колонки: клик по активному меняет направление. */
+  sortBar(t, col) {
+    const sort = this.sorts[col] ?? DEFAULT_SORT;
+    return h_flex().gap(8).px(2).pb(6).flex_wrap().children(Object.keys(SORTS).map((key) => {
+      const active = sort.key === key;
+      return div().id(`sort-${col}-${key}`).cursor_pointer().text_size(fs(10)).text_color(active ? t.foreground : t.dim)
+        .when(active, (el) => el.underline())
+        .hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => {
+          this.sorts = { ...this.sorts, [col]: nextSort(sort, key) };
+          cx.notify();
+        })
+        .child(active ? `${SORT_LABEL[key]} ${sort.dir === "asc" ? "↑" : "↓"}` : SORT_LABEL[key]);
+    }));
+  }
+
+  column(t, key, all, agents) {
+    const tasks = sortTasks(all, this.sorts[key] ?? DEFAULT_SORT);
     return v_flex().id(`col-${key}`).flex_1().min_w(170).min_h(0)
-      .child(h_flex().gap(6).px(2).pb(6).mb(8).items_center().border_b(STROKE).border_color(t.foreground)
+      .child(h_flex().gap(6).px(2).pb(6).items_center()
         .child(div().text_size(fs(11)).text_color(t.foreground).child(LABEL[key].toUpperCase()))
         .child(div().flex_1())
         .child(div().text_size(fs(10.5)).text_color(t.dim).child(String(tasks.length))))
+      .child(div().mb(8).border_b(STROKE).border_color(t.foreground).child(this.sortBar(t, key)))
       .child(v_flex().relative().flex_1().min_h(0)
         .child(list(`list-${key}`, tasks.length, (i) => tasks[i].id, (i) => this.row(t, tasks[i], agents.get(tasks[i].id) ?? []))
           .size_full()

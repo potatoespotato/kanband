@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use kanban_core::api::{
     BoardDump, BoardRef, BoardRequest, ErrorKind, Events, EventsRequest, Exported, ImportRequest,
-    MutateRequest, Mutated, Validated,
+    MutateRequest, Mutated, TasksRequest, Validated,
 };
 use kanban_core::client::{Client, ClientError};
 use kanban_core::command::Command;
@@ -182,6 +182,45 @@ fn mutate_reports_result_and_error_kinds() {
         },
     );
     assert!(matches!(wrong, Err(ClientError::Api(e)) if e.kind == ErrorKind::Config));
+}
+
+/// Строки `/tasks` несут время карточки (сортировка в mod); дамп `/board` — нет.
+#[test]
+fn tasks_rows_carry_created_and_updated_at() {
+    let h = Harness::start("");
+    h.mutate("a", note("c-2", "later")).unwrap();
+    let rows: Vec<serde_json::Value> = h
+        .client()
+        .call(
+            "/tasks",
+            &TasksRequest {
+                board: h.board.clone(),
+                status: None,
+                domain: None,
+                fields: Vec::new(),
+            },
+        )
+        .unwrap();
+    let board = h.board();
+    for row in &rows {
+        let id = row["id"].as_str().unwrap();
+        let times = &board.times[id];
+        assert_eq!(
+            row["created_at"].as_str(),
+            Some(times.created_at.as_str()),
+            "{id}"
+        );
+        assert_eq!(
+            row["updated_at"].as_str(),
+            Some(times.updated_at.as_str()),
+            "{id}"
+        );
+    }
+    assert_eq!(rows.len(), 7);
+    assert!(
+        board.dump["tasks"][2].get("created_at").is_none(),
+        "время не попадает в дамп"
+    );
 }
 
 /// Acceptance: 6 клиентов × 100 мутаций — все в `events`, `seq` без дыр, инварианты держатся.

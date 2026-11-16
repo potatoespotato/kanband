@@ -5,6 +5,9 @@ import {
   columns,
   editArgs,
   execError,
+  nextSort,
+  severityRank,
+  sortTasks,
   hostSpaces,
   launchArgs,
   mergeBoards,
@@ -211,4 +214,63 @@ describe("editArgs", () => {
 test("execError shows the last stderr line, else the exit code", () => {
   expect(execError("list", { code: 1, stderr: "warn\nerror: board gone\n", stdout: "" })).toBe("list: error: board gone");
   expect(execError("list", { code: 2, stderr: "", stdout: "" })).toBe("list: exit 2");
+});
+
+describe("sortTasks", () => {
+  const t = (id, domain, severity, created_at, updated_at) => ({ id, domain, severity, created_at, updated_at });
+  const tasks = [
+    t("b-2", "b", "LOW", "2026-01-03T00:00:00.000Z", "2026-01-04T00:00:00.000Z"),
+    t("a-10", "a", null, "2026-01-01T00:00:00.000Z", "2026-01-09T00:00:00.000Z"),
+    t("a-2", "a", "HIGH", "2026-01-02T00:00:00.000Z", "2026-01-02T00:00:00.000Z"),
+    t("c-1", "c", "MEDIUM", "2026-01-02T00:00:00.000Z", "2026-01-05T00:00:00.000Z"),
+  ];
+  const ids = (sort) => sortTasks(tasks, sort).map((x) => x.id);
+
+  test("domain ascending orders by domain, then by id number", () => {
+    expect(ids({ key: "domain", dir: "asc" })).toEqual(["a-2", "a-10", "b-2", "c-1"]);
+  });
+
+  test("domain descending reverses domains but keeps ids ascending inside", () => {
+    expect(ids({ key: "domain", dir: "desc" })).toEqual(["c-1", "b-2", "a-2", "a-10"]);
+  });
+
+  test("created descending puts newest first, ties by id", () => {
+    expect(ids({ key: "created", dir: "desc" })).toEqual(["b-2", "a-2", "c-1", "a-10"]);
+  });
+
+  test("updated ascending puts oldest change first", () => {
+    expect(ids({ key: "updated", dir: "asc" })).toEqual(["a-2", "b-2", "c-1", "a-10"]);
+  });
+
+  test("severity descending is HIGH, MEDIUM, LOW, then empty", () => {
+    expect(ids({ key: "severity", dir: "desc" })).toEqual(["a-2", "c-1", "b-2", "a-10"]);
+  });
+
+  test("missing times sort as oldest and do not throw", () => {
+    const out = sortTasks([{ id: "x-1" }, t("y-1", "y", null, "2026-01-01T00:00:00.000Z", "")], { key: "created", dir: "desc" });
+    expect(out.map((x) => x.id)).toEqual(["y-1", "x-1"]);
+  });
+
+  test("does not mutate the input list", () => {
+    const copy = [...tasks];
+    sortTasks(tasks, { key: "severity", dir: "desc" });
+    expect(tasks).toEqual(copy);
+  });
+});
+
+describe("nextSort", () => {
+  test("clicking the active mode flips its direction", () => {
+    expect(nextSort({ key: "created", dir: "desc" }, "created")).toEqual({ key: "created", dir: "asc" });
+  });
+
+  test("clicking another mode selects it with its default direction", () => {
+    expect(nextSort({ key: "created", dir: "asc" }, "domain")).toEqual({ key: "domain", dir: "asc" });
+    expect(nextSort({ key: "domain", dir: "asc" }, "updated")).toEqual({ key: "updated", dir: "desc" });
+  });
+});
+
+describe("severityRank", () => {
+  test("ranks known levels and treats unknown or empty as zero", () => {
+    expect(["HIGH", "MEDIUM", "LOW", null, "weird"].map(severityRank)).toEqual([3, 2, 1, 0, 0]);
+  });
 });

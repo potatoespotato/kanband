@@ -249,8 +249,24 @@ async fn tasks(
         domain: req.domain,
         fields: req.fields,
     };
-    let found = with_reader(&storage, move |s| s.tasks(&board_id, &filter)).await?;
-    Ok(Json(found.iter().map(|t| task_value(&config, t)).collect()))
+    let (found, times) = with_reader(&storage, move |s| {
+        Ok((s.tasks(&board_id, &filter)?, s.times(&board_id)?))
+    })
+    .await?;
+    // Время — только в ответе `/tasks`, не в `Task`: иначе оно уйдёт в дамп (D2).
+    Ok(Json(
+        found
+            .iter()
+            .map(|t| {
+                let mut v = task_value(&config, t);
+                if let (Value::Object(o), Some(at)) = (&mut v, times.get(&t.id)) {
+                    o.insert("created_at".into(), Value::String(at.created_at.clone()));
+                    o.insert("updated_at".into(), Value::String(at.updated_at.clone()));
+                }
+                v
+            })
+            .collect(),
+    ))
 }
 
 async fn board(
