@@ -10,8 +10,8 @@ import {
 } from "herdr";
 
 import {
-  COLUMNS, DEFAULT_SORT, SORTS, agentsByCard, columns, dbChanged, editArgs, execError, hostSpaces, launchArgs, mergeBoards, nextSort,
-  sortTasks, storageDir, storageFile, transitions,
+  COLUMNS, DEFAULT_SORT, MERGE_TRAIN, agentsByCard, columns, dbChanged, editArgs, execError, formatDate, hostSpaces, launchArgs,
+  mergeBoards, mergeTrainArgs, multiRepo, nextSort, sortModes, sortTasks, storageDir, storageFile, transitions,
 } from "./board.js";
 
 /** Резервный опрос: watchFolder могут отобрать (herdr.d.ts, watchFolder). */
@@ -27,7 +27,7 @@ const FONT_TEXT = "Annotation Mono Comic Cyrillic";
 /** Модалка карточки: ширина в px, высота — доля окна (OverlaySpec). */
 const MODAL = { width: 760, height: 0.85 };
 const LABEL = { todo: "todo", in_progress: "in progress", to_merge: "to merge", divergence: "divergence", done: "done", other: "прочее" };
-const SORT_LABEL = { domain: "домен", created: "созд", updated: "изм", severity: "sev" };
+const SORT_LABEL = { domain: "домен", repo: "repo", created: "созд", updated: "изм", severity: "sev" };
 /** Полоса severity слева на карточке; LOW и пусто — без полосы. */
 const STRIPE = 4;
 const severityColor = (t, value) => ({ HIGH: t.blocked, MEDIUM: t.ansi3 })[value] ?? null;
@@ -54,6 +54,8 @@ export default class Kanban extends View {
     this.busy = false;
     /** Сортировка по колонке: {key, dir}; нет записи — DEFAULT_SORT. */
     this.sorts = {};
+    /** Первый клик по merge-train ждёт второго (подтверждение запуска). */
+    this.confirmTrain = false;
     this.handle = cx.focus_handle();
     // Копия в оверлее: одна карточка доски, доску передал открывший (props {card, board}).
     const p = checking() ? null : props();
@@ -188,6 +190,7 @@ export default class Kanban extends View {
 
   switchBoard(id, cx) {
     this.current = id;
+    this.confirmTrain = false;
     this.resetCardState();
     this.refresh(cx);
   }
@@ -370,13 +373,15 @@ export default class Kanban extends View {
     const lead = agents[0];
     const open = task.acceptance?.filter((a) => a.state !== "met").length ?? 0;
     const total = task.acceptance?.length ?? 0;
+    const meta = [multiRepo(this.board()) ? task.repo : null, formatDate(task.created_at)].filter(Boolean).join(" · ");
     return v_flex().gap(4)
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().text_size(fs(10.5)).text_color(t.dim).child(task.id))
         .when(total > 0, (el) => el.child(div().text_size(fs(10.5)).text_color(open ? t.dim : t.done).child(`${total - open}/${total}`)))
         .when(Boolean(lead), (el) => el.child(this.agentMark(t, lead.status))))
       .child(div().font_family(FONT_TEXT).text_size(titleSize).line_height(1.4).text_color(t.foreground).child(task.title))
-      .when(!expanded && task.blocked_by?.length > 0, (el) => el.child(div().text_size(fs(10.5)).text_color(t.muted).child(`⛔ ${task.blocked_by.join(", ")}`)));
+      .when(!expanded && task.blocked_by?.length > 0, (el) => el.child(div().text_size(fs(10.5)).text_color(t.muted).child(`⛔ ${task.blocked_by.join(", ")}`)))
+      .when(Boolean(meta), (el) => el.child(div().text_size(fs(10)).text_color(t.dim).child(meta)));
   }
 
   /** Свёрнутая карточка — строка виртуального списка: без обработчиков и состояния (gpui-kit `list`). */
@@ -409,10 +414,16 @@ export default class Kanban extends View {
         .child(this.body(t, task, agents)));
   }
 
+  /** Сортировка колонки; режим, которого нет у текущей доски (repo после смены доски), — DEFAULT_SORT. */
+  sortOf(col) {
+    const sort = this.sorts[col];
+    return sort && sortModes(this.board()).includes(sort.key) ? sort : DEFAULT_SORT;
+  }
+
   /** Режимы сортировки колонки: клик по активному меняет направление. */
   sortBar(t, col) {
-    const sort = this.sorts[col] ?? DEFAULT_SORT;
-    return h_flex().gap(8).px(2).pb(6).flex_wrap().children(Object.keys(SORTS).map((key) => {
+    const sort = this.sortOf(col);
+    return h_flex().gap(8).px(2).pb(6).flex_wrap().children(sortModes(this.board()).map((key) => {
       const active = sort.key === key;
       return div().id(`sort-${col}-${key}`).cursor_pointer().text_size(fs(10)).text_color(active ? t.foreground : t.dim)
         .when(active, (el) => el.underline())
@@ -425,18 +436,48 @@ export default class Kanban extends View {
     }));
   }
 
+  /** Клик по merge-train: первый — подтверждение, второй — вкладка с агентом. Пустая очередь — ничего. */
+  clickTrain(queued, cx) {
+    const b = this.board();
+    if (!b || queued === 0) return;
+    if (!this.confirmTrain) {
+      this.confirmTrain = true;
+      cx.notify();
+      return;
+    }
+    this.confirmTrain = false;
+    run("tab.new", mergeTrainArgs(b));
+    cx.notify();
+  }
+
+  /** Псевдо-карточка merge-train: строка списка без обработчиков, как `row`. */
+  trainRow(t, queued) {
+    const ready = queued > 0;
+    const text = !ready ? "очередь пуста" : this.confirmTrain ? "Точно запустить?" : `Запустить · ${queued} в очереди`;
+    return div().pb(8).pr(2)
+      .child(v_flex().gap(4).p(8).rounded(RADIUS).bg(t.raised).border(STROKE)
+        .border_color(this.confirmTrain && ready ? t.blocked : ready ? t.foreground : t.border)
+        .when(ready, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .when(!ready, (el) => el.opacity(0.6))
+        .child(div().text_size(fs(10.5)).text_color(t.dim).child("MERGE-TRAIN"))
+        .child(div().text_size(fs(12)).text_color(this.confirmTrain && ready ? t.blocked : ready ? t.foreground : t.muted).child(text)));
+  }
+
   column(t, key, all, agents) {
-    const tasks = sortTasks(all, this.sorts[key] ?? DEFAULT_SORT);
+    const sorted = sortTasks(all, this.sortOf(key));
+    const train = key === "to_merge";
+    const tasks = train ? [{ id: MERGE_TRAIN }, ...sorted] : sorted;
     return v_flex().id(`col-${key}`).flex_1().min_w(170).min_h(0)
       .child(h_flex().gap(6).px(2).pb(6).items_center()
         .child(div().text_size(fs(11)).text_color(t.foreground).child(LABEL[key].toUpperCase()))
         .child(div().flex_1())
-        .child(div().text_size(fs(10.5)).text_color(t.dim).child(String(tasks.length))))
+        .child(div().text_size(fs(10.5)).text_color(t.dim).child(String(sorted.length))))
       .child(div().mb(8).border_b(STROKE).border_color(t.foreground).child(this.sortBar(t, key)))
       .child(v_flex().relative().flex_1().min_h(0)
-        .child(list(`list-${key}`, tasks.length, (i) => tasks[i].id, (i) => this.row(t, tasks[i], agents.get(tasks[i].id) ?? []))
+        .child(list(`list-${key}`, tasks.length, (i) => tasks[i].id,
+          (i) => (tasks[i].id === MERGE_TRAIN ? this.trainRow(t, sorted.length) : this.row(t, tasks[i], agents.get(tasks[i].id) ?? [])))
           .size_full()
-          .on_item_click((id) => this.openCard(id)))
+          .on_item_click((id, cx) => (id === MERGE_TRAIN ? this.clickTrain(sorted.length, cx) : this.openCard(id))))
         .child(Scrollbar.vertical(`list-${key}`).absolute().inset_0()));
   }
 

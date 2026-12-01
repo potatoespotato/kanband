@@ -5,11 +5,15 @@ import {
   columns,
   editArgs,
   execError,
+  formatDate,
+  multiRepo,
+  sortModes,
   nextSort,
   severityRank,
   sortTasks,
   hostSpaces,
   launchArgs,
+  mergeTrainArgs,
   mergeBoards,
   repoFolder,
   dbChanged,
@@ -272,5 +276,47 @@ describe("nextSort", () => {
 describe("severityRank", () => {
   test("ranks known levels and treats unknown or empty as zero", () => {
     expect(["HIGH", "MEDIUM", "LOW", null, "weird"].map(severityRank)).toEqual([3, 2, 1, 0, 0]);
+  });
+});
+
+describe("repo sort and board repos", () => {
+  test("repo ascending groups by repo, then by id", () => {
+    const tasks = [{ id: "d-1", repo: "docs" }, { id: "b-2", repo: "back" }, { id: "b-1", repo: "back" }, { id: "x-1" }];
+    expect(sortTasks(tasks, { key: "repo", dir: "asc" }).map((t) => t.id)).toEqual(["x-1", "b-1", "b-2", "d-1"]);
+  });
+
+  test("multiRepo is true only for boards with more than one repo", () => {
+    expect(multiRepo({ repos: { back: {}, docs: {} } })).toBe(true);
+    expect(multiRepo({ repos: { kanban: {} } })).toBe(false);
+    expect(multiRepo({})).toBe(false);
+    expect(multiRepo(null)).toBe(false);
+  });
+
+  test("sortModes hides repo on single-repo boards", () => {
+    expect(sortModes({ repos: { a: {}, b: {} } })).toEqual(["domain", "repo", "created", "updated", "severity"]);
+    expect(sortModes({ repos: { a: {} } })).toEqual(["domain", "created", "updated", "severity"]);
+  });
+});
+
+describe("formatDate", () => {
+  test("formats an ISO time as a local dd.mm.yyyy date", () => {
+    expect(formatDate("2026-03-05T12:00:00.000Z")).toBe("05.03.2026");
+  });
+
+  test("returns an empty string for missing or broken values", () => {
+    expect([undefined, "", "not a date"].map(formatDate)).toEqual(["", "", ""]);
+  });
+});
+
+describe("mergeTrainArgs", () => {
+  test("opens merge-train in the board folder with the selected board id", () => {
+    expect(mergeTrainArgs(BOARD)).toEqual({
+      name: "merge-train",
+      space: "s1",
+      folder: "/p",
+      argv: ["claude"],
+      task: "/merge-train --board b-1",
+      focus: true,
+    });
   });
 });

@@ -61,7 +61,7 @@ export function byId(a, b) {
 }
 
 /** Режимы сортировки колонки и направление по умолчанию: время — новые первыми, severity — HIGH первым. */
-export const SORTS = { domain: "asc", created: "desc", updated: "desc", severity: "desc" };
+export const SORTS = { domain: "asc", repo: "asc", created: "desc", updated: "desc", severity: "desc" };
 export const DEFAULT_SORT = { key: "domain", dir: SORTS.domain };
 
 const SEVERITY = { HIGH: 3, MEDIUM: 2, LOW: 1 };
@@ -74,6 +74,7 @@ export function severityRank(value) {
 /** Время ISO-8601 в UTC сравнивается как строка; нет времени — самое старое. */
 const SORT_KEY = {
   domain: (t) => t.domain ?? "",
+  repo: (t) => t.repo ?? "",
   created: (t) => t.created_at ?? "",
   updated: (t) => t.updated_at ?? "",
   severity: (t) => severityRank(t.severity),
@@ -88,6 +89,24 @@ export function sortTasks(tasks, sort) {
     const kb = key(b);
     return ka === kb ? byId(a, b) : (ka < kb ? -1 : 1) * sign;
   });
+}
+
+/** В доске больше одного repo: только тогда repo виден на карточке и в сортировке. */
+export function multiRepo(board) {
+  return Object.keys(board?.repos ?? {}).length > 1;
+}
+
+/** Режимы сортировки, которые есть у доски. */
+export function sortModes(board) {
+  return Object.keys(SORTS).filter((key) => key !== "repo" || multiRepo(board));
+}
+
+/** Дата ISO-времени в локальном поясе: `dd.mm.yyyy`; нет или битая — пустая строка. */
+export function formatDate(iso) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
 }
 
 /** Клик по режиму: тот же — сменить направление, другой — выбрать с его направлением по умолчанию. */
@@ -142,6 +161,24 @@ export function launchArgs(board, task) {
     folder: repoFolder(board, task),
     argv: ["claude"],
     task: `/task ${task.id}`,
+    focus: true,
+  };
+}
+
+/** Ключ псевдо-карточки merge-train в колонке to_merge: её нет в базе. */
+export const MERGE_TRAIN = "__merge-train__";
+
+/**
+ * Аргументы `tab.new` для merge-train: папка доски, доска — выбранная в шапке.
+ * `--board` в первом сообщении: в одной папке бывает несколько досок, а env `tab.new` не задаёт.
+ */
+export function mergeTrainArgs(board) {
+  return {
+    name: "merge-train",
+    space: board.space,
+    folder: board.folder,
+    argv: ["claude"],
+    task: `/merge-train --board ${board.board_id}`,
     focus: true,
   };
 }
