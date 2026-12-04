@@ -292,6 +292,7 @@ async fn board(
 async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>) -> Reply<Events> {
     let (config, storage) = opened(&app, &req.board).await?;
     let mut changed = storage.seq.subscribe();
+    let mut closing = app.closing();
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(req.timeout_ms).min(MAX_WAIT);
     loop {
@@ -300,7 +301,7 @@ async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>
             s.events_since(&board_id, since, EVENTS_PAGE)
         })
         .await?;
-        if !page.is_empty() || tokio::time::Instant::now() >= deadline {
+        if !page.is_empty() || tokio::time::Instant::now() >= deadline || *closing.borrow() {
             let last_seq = page.last().map_or(req.since, |e| e.seq);
             let events = page
                 .into_iter()
@@ -311,7 +312,10 @@ async fn events(State(app): State<Arc<AppState>>, Json(req): Json<EventsRequest>
             }));
         }
         // Изменение могло прийти от другой доски того же хранилища: перечитать и ждать дальше.
-        let _ = tokio::time::timeout_at(deadline, changed.changed()).await;
+        tokio::select! {
+            _ = tokio::time::timeout_at(deadline, changed.changed()) => {}
+            _ = closing.wait_for(|c| *c) => {}
+        }
     }
 }
 

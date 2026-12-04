@@ -44,7 +44,13 @@ pub fn ensure(client: &Client) -> Result<bool, String> {
         }
         None => Stdio::null(),
     };
-    Command::new(&binary)
+    let mut command = Command::new(&binary);
+    // Запросы идут через пул `spawn_blocking`: без лимита glibc держит по арене на поток
+    // (~10 МиБ каждая), RSS демона растёт до сотен МиБ. Явное значение пользователя не трогаем.
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        command.env("MALLOC_ARENA_MAX", "2");
+    }
+    command
         .arg("--socket")
         .arg(client.socket())
         .stdin(Stdio::null())

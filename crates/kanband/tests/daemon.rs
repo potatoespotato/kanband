@@ -31,6 +31,7 @@ struct Harness {
     _dir: tempfile::TempDir,
     socket: PathBuf,
     board: BoardRef,
+    app: Arc<AppState>,
 }
 
 impl Harness {
@@ -48,6 +49,8 @@ impl Harness {
         let socket = dir.path().join("k.sock");
         let listener_path = socket.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let app = Arc::new(AppState::new(None));
+        let served = app.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -56,9 +59,7 @@ impl Harness {
             rt.block_on(async move {
                 let listener = tokio::net::UnixListener::bind(&listener_path).unwrap();
                 ready_tx.send(()).unwrap();
-                axum::serve(listener, router(Arc::new(AppState::new(None))))
-                    .await
-                    .unwrap();
+                axum::serve(listener, router(served)).await.unwrap();
             });
         });
         ready_rx.recv().unwrap();
@@ -69,6 +70,7 @@ impl Harness {
                 config,
                 board_id: "t".into(),
             },
+            app,
         };
         let imported: Mutated = h
             .client()
@@ -302,6 +304,80 @@ fn long_poll_wakes_on_commit() {
         lag <= Duration::from_millis(100),
         "long-poll проснулся через {lag:?}"
     );
+}
+
+/// Остановка демона не ждёт `MAX_WAIT` ожидающих long-poll.
+#[test]
+fn long_poll_returns_on_close() {
+    let h = Arc::new(Harness::start(""));
+    let since = h.board().seq;
+    let waiter = {
+        let h = h.clone();
+        std::thread::spawn(move || h.events(since, 20_000))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let closed = Instant::now();
+    h.app.close();
+    let page = waiter.join().unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.last_seq, since);
+    let lag = closed.elapsed();
+    assert!(
+        lag <= Duration::from_millis(500),
+        "long-poll ответил через {lag:?}"
+    );
+}
+
+/// Дочерний демон теста: убивается и при панике, иначе сирота держит сокет и пайпы раннера.
+struct Daemon(std::process::Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Старый демон в graceful shutdown, путь уже занял новый: выход старого не удаляет чужой сокет.
+#[test]
+fn exiting_daemon_keeps_successor_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("k.sock");
+    let spawn = || {
+        Daemon(
+            std::process::Command::new(env!("CARGO_BIN_EXE_kanband"))
+                .arg("--socket")
+                .arg(&socket)
+                .env("HOME", dir.path())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let wait_up = || {
+        let started = Instant::now();
+        while !Client::new(&socket).is_up() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "демон не поднялся"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mut old = spawn();
+    wait_up();
+    std::fs::remove_file(&socket).unwrap();
+    let _successor = spawn();
+    wait_up();
+    let status = std::process::Command::new("kill")
+        .args(["-TERM", &old.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(old.0.wait().unwrap().success());
+    assert!(socket.exists(), "старый демон удалил сокет преемника");
+    assert!(Client::new(&socket).is_up());
 }
 
 #[test]

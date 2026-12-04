@@ -1,7 +1,7 @@
 //! `kanband [--socket PATH]` — слушает Unix socket; второй экземпляр на том же сокете выходит с 0.
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kanban_core::client::{Client, default_socket};
@@ -63,13 +63,25 @@ async fn run() -> Result<(), String> {
         std::fs::remove_file(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     }
     let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    let ours = socket_id(&socket);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let app = router(Arc::new(AppState::new(home)));
+    let state = Arc::new(AppState::new(home));
+    let app = router(state.clone());
     eprintln!("kanband: слушаю {}", socket.display());
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            state.close();
+        })
         .await
         .map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&socket);
+    // Пока шёл graceful shutdown, путь мог занять новый демон: его сокет не трогать.
+    if ours.is_some() && socket_id(&socket) == ours {
+        let _ = std::fs::remove_file(&socket);
+    }
     Ok(())
+}
+
+fn socket_id(path: &Path) -> Option<(u64, u64)> {
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }

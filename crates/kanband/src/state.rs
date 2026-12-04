@@ -77,11 +77,21 @@ impl Storage {
 /// Конфиги файла и mtime, при котором они прочитаны.
 type ConfigCache = HashMap<PathBuf, (SystemTime, Arc<Vec<BoardConfig>>)>;
 
+/// Флаг остановки демона: long-poll отвечает сразу, а не держит graceful shutdown до `MAX_WAIT`.
+pub struct Closing(watch::Sender<bool>);
+
+impl Default for Closing {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
     configs: Mutex<ConfigCache>,
     storages: Mutex<HashMap<PathBuf, Arc<Storage>>>,
     home: Option<PathBuf>,
+    closing: Closing,
 }
 
 pub fn error(kind: ErrorKind, message: impl Into<String>) -> ApiError {
@@ -97,6 +107,15 @@ impl AppState {
             home,
             ..Self::default()
         }
+    }
+
+    /// Демон останавливается: ожидающие long-poll отвечают тем, что есть.
+    pub fn close(&self) {
+        self.closing.0.send_replace(true);
+    }
+
+    pub fn closing(&self) -> watch::Receiver<bool> {
+        self.closing.0.subscribe()
     }
 
     /// Конфиг доски из `.kanban` или глобального файла; перечитывается при смене mtime.
