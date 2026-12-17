@@ -3,3 +3,4 @@ target/
 .claude/worktrees/
 .claude/settings.local.json
 herdr-mod/gpui-kit.d.ts
+docs/kanban/tasks.json
