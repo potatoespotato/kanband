@@ -1,0 +1,4 @@
+[submodule "herdr"]
+	path = herdr
+	url = ../kanband-herdr.git
+	branch = main

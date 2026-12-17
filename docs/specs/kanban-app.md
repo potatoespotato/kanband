@@ -40,12 +40,12 @@
 | D25 | Демон стартует автоматически при первом вызове CLI, как `taskd` (OQ8). | чат |
 | D26 | Валидация мутации: отдельный валидатор на каждую мутацию, параллельно, на снимке задачи. Ответ клиенту — только после проверки и записи. Писатель применяет мутацию, если `version` задачи не изменилась; иначе проверка повторяется. | чат |
 | D28 | `/rtask` и `/rmerge-train` удаляются. Остаются `/task` и `/merge-train`, переписанные под новый kanban. Кнопка «Взять» в mod всегда вызывает `/task <id>` (OQ11). | ревью |
-| D29 | Skills `/task` и `/merge-train` лежат в репо `~/code/kanban` (`skills/`). В `~/.claude/skills/` — симлинки на них. Поведение под проект описывается в карточке или в `.kanban` (OQ11). | ревью |
-| D30 | Вьюер — mod herdr-app (`herdr-mod/`) в отдельной вкладке, не TUI и не отдельный GUI. Заменяет `kanban-tui`. Пересмотрено 2026-11-16: было «отдельный crate `kanban-gui` на GPUI» (gui-1 → divergence, gui-2). Claude Code mod остаётся (OQ12). | чат |
+| D29 | Skills `/task` и `/merge-train` лежат в репо `kanband-herdr`, submodule `herdr/` (`herdr/skills/`). В `~/.claude/skills/` — симлинки на них. Поведение под проект описывается в карточке или в `.kanban` (OQ11). | ревью |
+| D30 | Вьюер — mod herdr-app (`herdr/herdr-mod/`) в отдельной вкладке, не TUI и не отдельный GUI. Заменяет `kanban-tui`. Пересмотрено 2026-11-16: было «отдельный crate `kanban-gui` на GPUI» (gui-1 → divergence, gui-2). Claude Code mod остаётся (OQ12). | чат |
 | D27 | Глобальная валидация всей доски — только шагом merge-train. Ошибки получает агент merge-train: исправляет на месте или заводит карточку (OQ10). | чат |
 | D31 | Доска, чьи `repos` лежат вне её `folder` (мета-доска), объявляется в `discovery.include` глобального конфига. Такой `.kanban` грузится при любом cwd и попадает в выдачу, если корень cwd лежит в `folder` или в `repos.*.path`. Нет файла или копия — предупреждение (core-3, migr-3). | чат |
 | D33 | Связь «карточка ↔ агент» — метки терминала herdr-core. `kanban take` при `$HC_TERMINAL_ID` вызывает `hc label $HC_TERMINAL_ID kanban.card=<id> kanban.board=<board_id>`. Схема БД не меняется. Метку никто не снимает: связь живёт столько же, сколько терминал. Mod читает метки через `terminals()` (cli-3, OQ12). | чат |
-| D34 | Mod herdr-app лежит в репо (`herdr-mod/`), в `~/.config/herdr-app/mods/kanban` — симлинк, как skills в D29. Окно не следит за файлами за симлинком: после правки mod — пересоздать симлинк (gui-2). `kanban` для mod — симлинк `~/.local/bin/kanban`: `exec` берёт login-окружение без `~/.zshrc`. | чат |
+| D34 | Mod herdr-app лежит в репо `kanband-herdr`, submodule `herdr/` (`herdr/herdr-mod/`), в `~/.config/herdr-app/mods/kanban` — симлинк, как skills в D29. Окно не следит за файлами за симлинком: после правки mod — пересоздать симлинк (gui-2). `kanban` для mod — симлинк `~/.local/bin/kanban`: `exec` берёт login-окружение без `~/.zshrc`. | чат |
 | D32 | `default` поля применяется не только в `add`: у карточек без ключа поля с `default` демон дозаполняет значение при первом обращении к доске после старта или смены набора `default` в `.kanban` (и после `import`). Ключ с явным `null` не трогается. Событие — одно на поле: `op = backfill`, `task_id` NULL, `actor = kanband`, `new = {value, tasks}`. Иначе новое поле с `default` невидимо для фильтра `--field` и для skills, читающих `repo` карточки. | чат |
 
 ## Tech Stack
@@ -210,9 +210,10 @@ Cargo workspace по образцу `~/code/taskd/Cargo.toml`:
   crates/kanban-core/          # модель, переходы, инварианты, конфиг (D11), SQL-миграции
   crates/kanband/              # демон: HTTP на Unix socket, long-poll /events
   crates/kanban/               # CLI
-  skills/task/, skills/merge-train/   # D29, симлинки в ~/.claude/skills/
   mod/                         # Claude Code plugin: .claude-plugin/, hooks/, types/
-  herdr-mod/                   # mod herdr-app: доска во вкладке (D30, D34)
+  herdr/                       # submodule kanband-herdr
+    herdr-mod/                 # mod herdr-app: доска во вкладке (D30, D34)
+    skills/                    # task, merge-train (D29), симлинки в ~/.claude/skills/
 ```
 
 ## Миграция потребителей
@@ -359,12 +360,12 @@ to_merge: unready/reset; `done` — из любого статуса вторы�
 старый демон поле `id` игнорирует и снимает метку со всех карточек — после обновления перезапустить `kanband`.
 Вид — форма paper-md (радиус 2, рамка 1.5, подписи в верхнем регистре, шрифты Anka/Coder и
 Annotation Mono Comic Cyrillic, `FONT_SCALE`), цвета — тема herdr.
-Проверка: `herdr-app check herdr-mod/`, `herdr-app shot`.
+Проверка: `herdr-app check herdr/herdr-mod/`, `herdr-app shot`.
 Доска — по папке space, где открыта вкладка (`panes()` → `mod == "kanban"` → space); несколько
-досок — переключатель в шапке. Запасной опрос — 10 с. Тесты чистой логики: `bun test herdr-mod`.
+досок — переключатель в шапке. Запасной опрос — 10 с. Тесты чистой логики: `bun test herdr/herdr-mod`.
 Установка:
 ```bash
-ln -sfn ~/code/kanban/herdr-mod ~/.config/herdr-app/mods/kanban
+ln -sfn ~/code/kanban/herdr/herdr-mod ~/.config/herdr-app/mods/kanban
 ln -sfn ~/code/kanban/target/release/kanban ~/.local/bin/kanban
 herdr-app do tab.new '{"mod":"kanban","name":"kanban"}'
 ```
