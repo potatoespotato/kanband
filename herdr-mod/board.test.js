@@ -6,6 +6,10 @@ import {
   editArgs,
   execError,
   formatDate,
+  NO_EPIC,
+  epicOptions,
+  filterTasks,
+  toggle,
   multiRepo,
   sortModes,
   nextSort,
@@ -318,5 +322,49 @@ describe("mergeTrainArgs", () => {
       task: "/merge-train --board b-1",
       focus: true,
     });
+  });
+});
+
+describe("board filter", () => {
+  const tasks = [
+    { id: "a-1", title: "Импорт пользователей", note: "", epic: "tooling" },
+    { id: "a-2", title: "Fix login", note: "падает на NEO4J", epic: "events" },
+    { id: "b-1", title: "Docs", note: "", epic: null },
+    { id: "b-2", title: "Other" },
+  ];
+  const ids = (filter) => filterTasks(tasks, filter).map((t) => t.id);
+
+  test("no filter keeps every card", () => {
+    expect(ids({})).toEqual(["a-1", "a-2", "b-1", "b-2"]);
+    expect(ids({ query: "  ", epics: [] })).toEqual(["a-1", "a-2", "b-1", "b-2"]);
+  });
+
+  test("several epics match as OR; NO_EPIC matches null and missing", () => {
+    expect(ids({ epics: ["tooling", "events"] })).toEqual(["a-1", "a-2"]);
+    expect(ids({ epics: [NO_EPIC] })).toEqual(["b-1", "b-2"]);
+    expect(ids({ epics: ["events", NO_EPIC] })).toEqual(["a-2", "b-1", "b-2"]);
+  });
+
+  test("query is a case-insensitive substring of id, title or note", () => {
+    expect(ids({ query: "ИМПОРТ" })).toEqual(["a-1"]);
+    expect(ids({ query: "neo4j" })).toEqual(["a-2"]);
+    expect(ids({ query: "b-" })).toEqual(["b-1", "b-2"]);
+  });
+
+  test("query and epics combine as AND", () => {
+    expect(ids({ query: "a-", epics: ["events"] })).toEqual(["a-2"]);
+    expect(ids({ query: "docs", epics: ["events"] })).toEqual([]);
+  });
+
+  test("epicOptions: choices of the epic field, else card values, else nothing", () => {
+    expect(epicOptions({ fields: [{ name: "epic", choices: ["x", "y"] }] }, tasks)).toEqual(["x", "y"]);
+    expect(epicOptions({ fields: [{ name: "epic", choices: null }] }, tasks)).toEqual(["events", "tooling"]);
+    expect(epicOptions({ fields: [{ name: "layer" }] }, tasks)).toEqual([]);
+    expect(epicOptions(null, tasks)).toEqual([]);
+  });
+
+  test("toggle adds a missing value and removes a present one", () => {
+    expect(toggle(["a"], "b")).toEqual(["a", "b"]);
+    expect(toggle(["a", "b"], "a")).toEqual(["b"]);
   });
 });

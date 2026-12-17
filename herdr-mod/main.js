@@ -10,8 +10,8 @@ import {
 } from "herdr";
 
 import {
-  COLUMNS, DEFAULT_SORT, MERGE_TRAIN, agentsByCard, columns, dbChanged, editArgs, execError, formatDate, hostSpaces, launchArgs,
-  mergeBoards, mergeTrainArgs, multiRepo, nextSort, sortModes, sortTasks, storageDir, storageFile, transitions,
+  COLUMNS, DEFAULT_SORT, MERGE_TRAIN, NO_EPIC, agentsByCard, columns, dbChanged, editArgs, epicOptions, execError, filterTasks, formatDate,
+  hostSpaces, launchArgs, mergeBoards, mergeTrainArgs, multiRepo, nextSort, sortModes, sortTasks, storageDir, storageFile, toggle, transitions,
 } from "./board.js";
 
 /** Резервный опрос: watchFolder могут отобрать (herdr.d.ts, watchFolder). */
@@ -56,6 +56,11 @@ export default class Kanban extends View {
     this.sorts = {};
     /** Первый клик по merge-train ждёт второго (подтверждение запуска). */
     this.confirmTrain = false;
+    /** Фильтр доски: выбранные эпики (ИЛИ) и строка поиска. Сбрасывается при смене доски. */
+    this.epics = [];
+    this.query = "";
+    /** Очередь to_merge без фильтра: merge-train вливает её всю. */
+    this.queue = 0;
     this.handle = cx.focus_handle();
     // Копия в оверлее: одна карточка доски, доску передал открывший (props {card, board}).
     const p = checking() ? null : props();
@@ -66,6 +71,14 @@ export default class Kanban extends View {
       this.folders = [p.board.folder];
     }
     if (checking()) return;
+    if (!this.modal) {
+      this.search = InputState.new({ placeholder: "Поиск: id, заголовок, note" });
+      this.search.on("change", (_e, cx) => {
+        this.query = this.search.value();
+        this.applyFilter();
+        cx.notify();
+      });
+    }
     this.refresh(cx);
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
   }
@@ -110,13 +123,19 @@ export default class Kanban extends View {
     const b = this.board();
     if (!b) {
       this.tasks = [];
-      this.cols = columns([]);
+      this.applyFilter();
       return;
     }
     const r = await exec("kanban", ["--board", b.board_id, "list", "--json"], { cwd: b.folder });
     if (r.code !== 0) throw new Error(execError("kanban list", r));
     this.tasks = JSON.parse(r.stdout);
-    this.cols = columns(this.tasks);
+    this.applyFilter();
+  }
+
+  /** Колонки из карточек, прошедших фильтр доски. */
+  applyFilter() {
+    this.cols = columns(filterTasks(this.tasks, { query: this.query, epics: this.epics }));
+    this.queue = this.tasks.filter((t) => t.status === "to_merge").length;
   }
 
   /** Следит за папкой базы текущей доски; при смене доски — новая слежка. */
@@ -191,6 +210,9 @@ export default class Kanban extends View {
   switchBoard(id, cx) {
     this.current = id;
     this.confirmTrain = false;
+    this.epics = [];
+    this.query = "";
+    this.search?.set_value("");
     this.resetCardState();
     this.refresh(cx);
   }
@@ -373,7 +395,7 @@ export default class Kanban extends View {
     const lead = agents[0];
     const open = task.acceptance?.filter((a) => a.state !== "met").length ?? 0;
     const total = task.acceptance?.length ?? 0;
-    const meta = [multiRepo(this.board()) ? task.repo : null, formatDate(task.created_at)].filter(Boolean).join(" · ");
+    const meta = [task.epic, multiRepo(this.board()) ? task.repo : null, formatDate(task.created_at)].filter(Boolean).join(" · ");
     return v_flex().gap(4)
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().text_size(fs(10.5)).text_color(t.dim).child(task.id))
@@ -475,10 +497,23 @@ export default class Kanban extends View {
       .child(div().mb(8).border_b(STROKE).border_color(t.foreground).child(this.sortBar(t, key)))
       .child(v_flex().relative().flex_1().min_h(0)
         .child(list(`list-${key}`, tasks.length, (i) => tasks[i].id,
-          (i) => (tasks[i].id === MERGE_TRAIN ? this.trainRow(t, sorted.length) : this.row(t, tasks[i], agents.get(tasks[i].id) ?? [])))
+          (i) => (tasks[i].id === MERGE_TRAIN ? this.trainRow(t, this.queue) : this.row(t, tasks[i], agents.get(tasks[i].id) ?? [])))
           .size_full()
-          .on_item_click((id, cx) => (id === MERGE_TRAIN ? this.clickTrain(sorted.length, cx) : this.openCard(id))))
+          .on_item_click((id, cx) => (id === MERGE_TRAIN ? this.clickTrain(this.queue, cx) : this.openCard(id))))
         .child(Scrollbar.vertical(`list-${key}`).absolute().inset_0()));
+  }
+
+  /** Фильтр доски: поиск и чипы эпиков; чипы — только у доски с полем `epic`. */
+  filterBar(t, b) {
+    const epics = epicOptions(b, this.tasks);
+    const options = epics.length ? [...epics, NO_EPIC] : [];
+    return h_flex().gap(6).items_center().flex_wrap()
+      .child(this.input(t, Input.new(this.search).w(280).h(26).px(8).text_size(fs(12))))
+      .children(options.map((v) => this.chip(t, `epic-${v || "none"}`, v || "без эпика", this.epics.includes(v), (cx) => {
+        this.epics = toggle(this.epics, v);
+        this.applyFilter();
+        cx.notify();
+      })));
   }
 
   header(t) {
@@ -488,6 +523,7 @@ export default class Kanban extends View {
         .child(div().text_size(fs(13)).text_color(t.foreground).child(b ? `KANBAN · ${(b.title ?? b.board_id).toUpperCase()}` : "KANBAN"))
         .when(this.boards.length > 1, (el) => el.children(this.boards.map((x) =>
           this.chip(t, `board-${x.board_id}`, x.title ?? x.board_id, x.board_id === this.current, (cx) => this.switchBoard(x.board_id, cx))))))
+      .when(Boolean(b && this.search), (el) => el.child(this.filterBar(t, b)))
       .when(Boolean(this.error), (el) => el.child(div().text_size(fs(12)).text_color(t.blocked).child(`⚠ ${this.error} — повтор через ${POLL_MS / 1000} с`)));
   }
 

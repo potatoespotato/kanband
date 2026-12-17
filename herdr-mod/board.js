@@ -109,6 +109,32 @@ export function formatDate(iso) {
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
 }
 
+/** Значение фильтра «без эпика»: у карточки поле `epic` пусто или его нет. */
+export const NO_EPIC = "";
+
+/** Эпики доски для фильтра: `choices` поля `epic`, иначе значения карточек. Нет поля — пусто. */
+export function epicOptions(board, tasks) {
+  const field = (board?.fields ?? []).find((f) => f.name === "epic");
+  if (!field) return [];
+  return field.choices?.filter(Boolean) ?? [...new Set(tasks.map((t) => t.epic).filter(Boolean))].sort();
+}
+
+/** Новый список: значение убрано, если оно было, иначе добавлено. */
+export function toggle(list, value) {
+  return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
+}
+
+/**
+ * Карточки по фильтру доски. `epics` — выбранные эпики через ИЛИ (NO_EPIC — без эпика), пусто — все.
+ * `query` — подстрока без учёта регистра в id, title или note. Условия — через И.
+ */
+export function filterTasks(tasks, { query = "", epics = [] } = {}) {
+  const q = query.trim().toLowerCase();
+  return tasks.filter((t) =>
+    (epics.length === 0 || epics.includes(t.epic ?? NO_EPIC))
+    && (!q || [t.id, t.title, t.note].some((s) => (s ?? "").toLowerCase().includes(q))));
+}
+
 /** Клик по режиму: тот же — сменить направление, другой — выбрать с его направлением по умолчанию. */
 export function nextSort(sort, key) {
   if (sort.key === key) return { key, dir: sort.dir === "asc" ? "desc" : "asc" };
