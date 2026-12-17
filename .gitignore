@@ -2,3 +2,4 @@ target/
 .kanban
 .claude/worktrees/
 .claude/settings.local.json
+herdr-mod/gpui-kit.d.ts
